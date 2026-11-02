@@ -139,6 +139,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   initFiniteElem();
 
   initSnapshots(opt);
+  initInsitu(opt);
 
   std::cout << "Number of node is " << m_mesh->getNumberOfNodes() << std::endl;
   std::cout << "Number of element is " << m_mesh->getNumberOfElements()
@@ -195,6 +196,13 @@ void SEMproxy::run()
       saveSnapshot(indexTimeSample);
     }
 
+    // In-situ analyses of the newest field (column i1), no file involved.
+    if ((insitu_stats_on_ || insitu_pod_rank_ > 0) &&
+        indexTimeSample % insitu_interval_ == 0)
+    {
+      insituField(indexTimeSample);
+    }
+
     // Save pressure at receiver
     const int order = m_mesh->getOrder();
 
@@ -218,6 +226,14 @@ void SEMproxy::run()
       }
 
       pnAtReceiver(r, indexTimeSample) = varnp1;
+      if (insitu_stats_on_)
+      {
+        const auto t0 = std::chrono::steady_clock::now();
+        insitu_sismo_[r].add(varnp1, indexTimeSample * dt_);
+        insitu_sismo_s_ += std::chrono::duration<double>(
+                               std::chrono::steady_clock::now() - t0)
+                               .count();
+      }
     }
     t_receivers_s_ += std::chrono::duration<double>(
                           std::chrono::steady_clock::now() - startReceivers)
@@ -233,6 +249,7 @@ void SEMproxy::run()
   }
 
   if (is_sismos_) saveSismos();
+  finishInsitu();
 
   t_run_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now() -
                                            runStart)
@@ -608,6 +625,24 @@ void SEMproxy::writeMetrics()
   m.addNum("snapshot_MBps", tSnap > 0 ? snap_bytes_ / mega / tSnap : 0.0);
   m.addNum("io_MBps", tIo > 0 ? (snap_bytes_ + sismoBytes) / mega / tIo : 0.0);
 
+  // in-situ analyses
+  m.addInt("insitu_stats", insitu_stats_on_ ? 1 : 0);
+  m.addStr("insitu_where", insitu_stats_on_ ? (insitu_on_gpu_ ? "gpu" : "host") : "");
+  m.addInt("insitu_pod_rank", insitu_pod_rank_);
+  m.addInt("insitu_interval", (insitu_stats_on_ || insitu_pod_rank_ > 0) ? insitu_interval_ : 0);
+  m.addInt("insitu_calls", insitu_calls_);
+  m.addNum("t_insitu_stats_s", insitu_stats_s_);
+  m.addNum("t_insitu_copy_s", insitu_copy_s_);
+  m.addNum("t_insitu_pod_s", insitu_pod_s_);
+  m.addNum("t_insitu_sismo_s", insitu_sismo_s_);
+  m.addNum("t_insitu_total_s", insitu_stats_s_ + insitu_pod_s_ + insitu_sismo_s_);
+  m.addInt("insitu_bus_field_bytes", static_cast<long long>(insitu_copy_bytes_));
+  m.addInt("insitu_bus_result_bytes", static_cast<long long>(insitu_result_bytes_));
+  m.addInt("insitu_pod_basis_bytes",
+           static_cast<long long>(m_mesh->getNumberOfNodes()) *
+               (insitu_pod_rank_ > 0 ? insitu_pod_rank_ + 1 : 0) *
+               static_cast<long long>(sizeof(float)));
+
   // memory of the host process
   m.addNum("peak_rss_MiB", peakRssMiB());
 
@@ -665,6 +700,137 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   float dt = cfl_factor * min_spacing / (sqrtDim3 * v_max);
 
   return dt;
+}
+
+// In-situ analyses --------------------------------------------------------
+void SEMproxy::initInsitu(const SemProxyOptions& opt)
+{
+  insitu_stats_on_ = opt.insitu_stats;
+  insitu_on_gpu_ = (opt.insitu_where == "gpu");
+  insitu_folder_ = opt.insitu_folder;
+  insitu_modes_ = opt.insitu_modes;
+  insitu_pod_rank_ = opt.insitu_pod_rank;
+  insitu_interval_ =
+      opt.insitu_interval > 0 ? opt.insitu_interval : opt.snap_interval;
+  if (insitu_interval_ <= 0) insitu_interval_ = 10;
+  if (insitu_stats_on_) insitu_sismo_.assign(rcv_coords_.size(), {});
+#ifdef USE_KOKKOS
+  if (opt.insitu_pod_rank > 0)
+    insitu_pod_ = std::make_unique<insitu::StreamingPOD>(
+        m_mesh->getNumberOfNodes(), opt.insitu_pod_rank);
+#else
+  if (opt.insitu_pod_rank > 0)
+    throw std::runtime_error("--insitu-pod-rank needs a Kokkos build");
+  if (opt.insitu_stats && insitu_on_gpu_)
+    throw std::runtime_error("--insitu-where gpu needs a Kokkos build");
+#endif
+  if (insitu_stats_on_ || opt.insitu_pod_rank > 0)
+  {
+    std::filesystem::create_directories(insitu_folder_);
+    std::cout << "In-situ: every " << insitu_interval_ << " iterations, stats "
+              << (insitu_stats_on_ ? (insitu_on_gpu_ ? "on GPU" : "on host")
+                                   : "off")
+              << ", POD rank " << opt.insitu_pod_rank << " -> "
+              << insitu_folder_ << std::endl;
+  }
+}
+
+// Analyse the newest field (column i1 of pnGlobal), before swap(i1, i2).
+void SEMproxy::insituField(int indexTimeSample)
+{
+  using clock = std::chrono::steady_clock;
+  const int nbNodes = m_mesh->getNumberOfNodes();
+  insitu_calls_++;
+
+  if (insitu_stats_on_)
+  {
+    const auto t0 = clock::now();
+    insitu::Moments m;
+    if (insitu_on_gpu_)
+    {
+#ifdef USE_KOKKOS
+      m = insitu::momentsOnDevice(pnGlobal, i1, nbNodes);
+      insitu_result_bytes_ += sizeof(insitu::Moments);
+#endif
+    }
+    else
+    {
+      const auto c0 = clock::now();
+#ifdef USE_KOKKOS
+      Kokkos::fence();
+#endif
+      insitu_host_buf_.resize(nbNodes);
+      for (int n = 0; n < nbNodes; n++) insitu_host_buf_[n] = pnGlobal(n, i1);
+      insitu_copy_s_ += std::chrono::duration<double>(clock::now() - c0).count();
+      insitu_copy_bytes_ += static_cast<unsigned long long>(nbNodes) * sizeof(float);
+      m = insitu::momentsOnHost(insitu_host_buf_);
+    }
+    insitu_rows_.push_back({indexTimeSample, m});
+    insitu_stats_s_ += std::chrono::duration<double>(clock::now() - t0).count();
+  }
+
+#ifdef USE_KOKKOS
+  if (insitu_pod_)
+  {
+    const auto t0 = clock::now();
+    insitu_pod_->update(pnGlobal, i1);
+    insitu_pod_s_ += std::chrono::duration<double>(clock::now() - t0).count();
+  }
+#endif
+}
+
+// Write the in-situ results (end of the run).
+void SEMproxy::finishInsitu()
+{
+  if (!insitu_stats_on_ && insitu_pod_rank_ == 0) return;
+  const std::string cols = insitu::statsCsvColumns();
+
+  if (insitu_stats_on_)
+  {
+    std::ofstream f(insitu_folder_ + "/insitu_snapshot_stats.csv");
+    if (!f) throw std::runtime_error("Cannot write insitu_snapshot_stats.csv");
+    f.precision(9);
+    f << "iteration,time_s," << cols << "\n";
+    for (const auto& row : insitu_rows_)
+    {
+      f << row.iteration << "," << row.iteration * dt_ << ",";
+      insitu::writeStatsRow(f, row.m);
+      f << "\n";
+    }
+
+    std::ofstream g(insitu_folder_ + "/insitu_sismo_stats.csv");
+    if (!g) throw std::runtime_error("Cannot write insitu_sismo_stats.csv");
+    g.precision(9);
+    g << "receiver,x,y,z,distance," << cols << ",peak_abs,t_peak,energy_dt\n";
+    for (size_t r = 0; r < insitu_sismo_.size(); r++)
+    {
+      const auto& c = rcv_coords_[r];
+      const double d = std::sqrt(std::pow(c[0] - src_coord_[0], 2) +
+                                 std::pow(c[1] - src_coord_[1], 2) +
+                                 std::pow(c[2] - src_coord_[2], 2));
+      const auto& a = insitu_sismo_[r];
+      g << r << "," << c[0] << "," << c[1] << "," << c[2] << "," << d << ",";
+      insitu::writeStatsRow(g, a.m);
+      g << "," << a.m.max_abs << "," << a.t_peak << "," << a.m.energy * dt_
+        << "\n";
+    }
+  }
+
+#ifdef USE_KOKKOS
+  if (insitu_pod_)
+  {
+    const std::string modes = insitu_modes_ ? "insitu_pod_modes.bin" : "";
+    insitu_pod_->writeJson(insitu_folder_ + "/insitu_pod.json", insitu_interval_,
+                           dt_, modes);
+    if (insitu_modes_) insitu_pod_->writeModes(insitu_folder_ + "/" + modes);
+  }
+#endif
+
+  std::cout << "---- In-situ        : " << insitu_calls_ << " analyses, stats "
+            << insitu_stats_s_ << " s, POD " << insitu_pod_s_ << " s, sismos "
+            << insitu_sismo_s_ << " s, field bytes on bus " << insitu_copy_bytes_
+            << ", results on bus " << insitu_result_bytes_ << " -> "
+            << insitu_folder_ << std::endl;
 }
 
 // Prepare the snapshot output: folder, node coordinates, metadata.

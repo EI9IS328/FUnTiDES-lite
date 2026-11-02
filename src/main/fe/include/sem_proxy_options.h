@@ -37,6 +37,15 @@ class SemProxyOptions
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
 
+  // in-situ analyses (computed during the run, no file is read)
+  bool insitu_stats = false;        // Welford statistics of pnGlobal + sismos
+  std::string insitu_where = "gpu"; // gpu: parallel_reduce | host: copy first
+  int insitu_pod_rank = 0;          // streaming POD, max number of modes (0=off)
+  int insitu_interval = 0;          // iterations between two in-situ analyses
+                                    // (0 = same as --snap-interval)
+  std::string insitu_folder = "insitu";  // output folder
+  bool insitu_modes = false;        // also write the POD modes (N x rank floats)
+
   // run metrics (timings, data sizes, parameters of the run)
   std::string metrics_file = "";  // JSON, one file per run ("" = disabled)
   std::string metrics_csv = "";   // CSV, one row appended per run
@@ -46,6 +55,12 @@ class SemProxyOptions
   {
     if (snapshots && snap_interval <= 0)
       throw std::runtime_error("snap-interval must be > 0");
+    if (insitu_where != "gpu" && insitu_where != "host")
+      throw std::runtime_error("insitu-where must be gpu or host");
+    if (insitu_pod_rank < 0 || insitu_pod_rank > 63)
+      throw std::runtime_error("insitu-pod-rank must be in [0, 63]");
+    if (insitu_interval < 0)
+      throw std::runtime_error("insitu-interval must be >= 0");
     if (order < 1) throw std::runtime_error("order must be >= 1");
     if (ex <= 0 || ey <= 0 || ez <= 0)
       throw std::runtime_error("ex/ey/ez must be > 0");
@@ -104,6 +119,23 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.receivers_file))(
         "sismo-folder", "Output folder of the sismograms (default = sismos)",
         cxxopts::value<std::string>(o.sismo_folder))(
+        "insitu-stats",
+        "In-situ Welford statistics of the pressure field and of the sismos",
+        cxxopts::value<bool>(o.insitu_stats))(
+        "insitu-where",
+        "Where the field statistics are computed: gpu (parallel_reduce, only "
+        "the result is read) or host (the field is copied first)",
+        cxxopts::value<std::string>(o.insitu_where))(
+        "insitu-pod-rank",
+        "In-situ streaming POD with at most this many modes (0 = off)",
+        cxxopts::value<int>(o.insitu_pod_rank))(
+        "insitu-interval",
+        "Iterations between two in-situ analyses (0 = --snap-interval)",
+        cxxopts::value<int>(o.insitu_interval))(
+        "insitu-folder", "Output folder of the in-situ results",
+        cxxopts::value<std::string>(o.insitu_folder))(
+        "insitu-modes", "Also write the POD modes (insitu_pod_modes.bin)",
+        cxxopts::value<bool>(o.insitu_modes))(
         "metrics-file", "Write the run metrics (timings, sizes) as JSON",
         cxxopts::value<std::string>(o.metrics_file))(
         "metrics-csv", "Append the run metrics as one row of this CSV file",

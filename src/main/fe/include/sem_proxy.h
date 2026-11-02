@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "insitu_analysis.h"
 #include "sem_proxy_options.h"
 
 /**
@@ -132,6 +133,35 @@ class SEMproxy
   int snap_count_ = 0;                
   double snap_write_seconds_ = 0.0;   
   unsigned long long snap_bytes_ = 0; 
+
+  // in-situ analyses (see insitu_analysis.h)
+  void initInsitu(const SemProxyOptions& opt);
+  void insituField(int indexTimeSample);   // stats + POD of newest field
+  void finishInsitu();                     // write the results
+  bool insitu_stats_on_ = false;
+  bool insitu_on_gpu_ = true;
+  int insitu_interval_ = 10;
+  std::string insitu_folder_ = "insitu";
+  bool insitu_modes_ = false;
+  int insitu_pod_rank_ = 0;  // requested max rank (0 = POD off)
+  struct InsituRow
+  {
+    int iteration;
+    insitu::Moments m;
+  };
+  std::vector<InsituRow> insitu_rows_;
+  std::vector<insitu::SismoAccumulator> insitu_sismo_;
+  std::vector<float> insitu_host_buf_;
+#ifdef USE_KOKKOS
+  std::unique_ptr<insitu::StreamingPOD> insitu_pod_;
+#endif
+  int insitu_calls_ = 0;
+  double insitu_stats_s_ = 0.0;   // field statistics (incl. copy on host path)
+  double insitu_copy_s_ = 0.0;    // copy device -> host (host path only)
+  double insitu_pod_s_ = 0.0;     // streaming POD update
+  double insitu_sismo_s_ = 0.0;   // sismo accumulators
+  unsigned long long insitu_copy_bytes_ = 0;    // field bytes sent to the host
+  unsigned long long insitu_result_bytes_ = 0;  // reduction results read back
 
   // physics
   bool isElastic_;
