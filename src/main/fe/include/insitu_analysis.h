@@ -197,9 +197,10 @@ struct MomentsReducer
   using value_type = Moments;
   arrayReal field;
   int col;
+  double offset = 0.0;  // added to every value (stress test of the variance)
   KOKKOS_INLINE_FUNCTION void operator()(const int i, Moments& m) const
   {
-    m.add(static_cast<double>(field(i, col)));
+    m.add(static_cast<double>(field(i, col)) + offset);
   }
   KOKKOS_INLINE_FUNCTION void init(Moments& m) const { m = Moments(); }
   KOKKOS_INLINE_FUNCTION void join(Moments& dst, const Moments& src) const
@@ -209,15 +210,159 @@ struct MomentsReducer
 };
 
 /// Statistics of column `col` of `field`, computed where the data lives.
-inline Moments momentsOnDevice(const arrayReal& field, int col, int nNodes)
+inline Moments momentsOnDevice(const arrayReal& field, int col, int nNodes,
+                               double offset = 0.0)
 {
   Moments result;
   Kokkos::parallel_reduce("insitu_moments",
                           Kokkos::RangePolicy<>(0, nNodes),
-                          MomentsReducer{field, col}, result);
+                          MomentsReducer{field, col, offset}, result);
   Kokkos::fence();
   return result;
 }
+
+// ---------------------------------------------------------------------------
+// 1b. Three ways to compute a variance (comparison asked by the TP)
+//
+//   naive         E[x^2] - E[x]^2      parallel (two sums), UNSTABLE
+//   welford       classic Welford      sequential only (each step needs the
+//                                      previous mean): host loop
+//   welford+chan  Welford per thread   parallel_reduce, partial results merged
+//                 + Chan merge         (Chan formula), stable
+//
+// All use population variance (divide by n). The reference is a two-pass
+// computation in long double (mean first, then the sum of squared deviations).
+// ---------------------------------------------------------------------------
+
+/// Sums needed by the naive formula.
+struct Sums
+{
+  double n = 0, s1 = 0, s2 = 0;
+};
+
+/// Naive variance from the sums: E[x^2] - E[x]^2. When |mean| >> std the two
+/// terms are nearly equal and their difference keeps few (or no) digits.
+inline double varianceFromSums(const Sums& s)
+{
+  if (s.n <= 0) return 0.0;
+  const double m = s.s1 / s.n;
+  return s.s2 / s.n - m * m;
+}
+
+/// Classic (sequential) Welford variance over a host buffer.
+inline double varianceWelfordSequential(const std::vector<float>& v,
+                                        double offset = 0.0)
+{
+  double n = 0, mean = 0, M2 = 0;
+  for (float f : v)
+  {
+    const double x = static_cast<double>(f) + offset;
+    n += 1.0;
+    const double d = x - mean;
+    mean += d / n;
+    M2 += d * (x - mean);
+  }
+  return n > 0 ? M2 / n : 0.0;
+}
+
+/// Two-pass reference in long double (not streaming: needs the whole buffer).
+inline double varianceReference(const std::vector<float>& v, double offset = 0.0)
+{
+  if (v.empty()) return 0.0;
+  long double s = 0.0L;
+  for (float f : v) s += static_cast<long double>(f) + offset;
+  const long double mean = s / v.size();
+  long double m2 = 0.0L;
+  for (float f : v)
+  {
+    const long double d = static_cast<long double>(f) + offset - mean;
+    m2 += d * d;
+  }
+  return static_cast<double>(m2 / v.size());
+}
+
+#ifdef USE_KOKKOS
+/// Naive variance: parallel_reduce of (n, sum x, sum x^2).
+struct SumsReducer
+{
+  using value_type = Sums;
+  arrayReal field;
+  int col;
+  double offset = 0.0;
+  KOKKOS_INLINE_FUNCTION void operator()(const int i, Sums& s) const
+  {
+    const double x = static_cast<double>(field(i, col)) + offset;
+    s.n += 1.0;
+    s.s1 += x;
+    s.s2 += x * x;
+  }
+  KOKKOS_INLINE_FUNCTION void init(Sums& s) const { s = Sums(); }
+  KOKKOS_INLINE_FUNCTION void join(Sums& d, const Sums& o) const
+  {
+    d.n += o.n;
+    d.s1 += o.s1;
+    d.s2 += o.s2;
+  }
+};
+
+/// Variance-only Welford + Chan (n, mean, M2): the fair counterpart of the
+/// naive reduction, without the extra moments/min/max carried by Moments.
+struct MeanM2
+{
+  double n = 0, mean = 0, M2 = 0;
+};
+
+struct WelfordChanVarReducer
+{
+  using value_type = MeanM2;
+  arrayReal field;
+  int col;
+  double offset = 0.0;
+  KOKKOS_INLINE_FUNCTION void operator()(const int i, MeanM2& w) const
+  {
+    const double x = static_cast<double>(field(i, col)) + offset;
+    w.n += 1.0;
+    const double d = x - w.mean;
+    w.mean += d / w.n;
+    w.M2 += d * (x - w.mean);
+  }
+  KOKKOS_INLINE_FUNCTION void init(MeanM2& w) const { w = MeanM2(); }
+  KOKKOS_INLINE_FUNCTION void join(MeanM2& a, const MeanM2& b) const
+  {
+    if (b.n == 0.0) return;
+    if (a.n == 0.0)
+    {
+      a = b;
+      return;
+    }
+    const double n = a.n + b.n, d = b.mean - a.mean;
+    a.M2 += b.M2 + d * d * a.n * b.n / n;  // Chan et al.
+    a.mean += d * b.n / n;
+    a.n = n;
+  }
+};
+
+inline double varianceWelfordChanOnDevice(const arrayReal& field, int col,
+                                          int nNodes, double offset = 0.0)
+{
+  MeanM2 w;
+  Kokkos::parallel_reduce("insitu_welford_chan_var",
+                          Kokkos::RangePolicy<>(0, nNodes),
+                          WelfordChanVarReducer{field, col, offset}, w);
+  Kokkos::fence();
+  return w.n > 0 ? w.M2 / w.n : 0.0;
+}
+
+inline double varianceNaiveOnDevice(const arrayReal& field, int col, int nNodes,
+                                    double offset = 0.0)
+{
+  Sums s;
+  Kokkos::parallel_reduce("insitu_naive_var", Kokkos::RangePolicy<>(0, nNodes),
+                          SumsReducer{field, col, offset}, s);
+  Kokkos::fence();
+  return varianceFromSums(s);
+}
+#endif  // USE_KOKKOS
 
 // ---------------------------------------------------------------------------
 // 2. Streaming POD (incremental SVD)

@@ -197,7 +197,7 @@ void SEMproxy::run()
     }
 
     // In-situ analyses of the newest field (column i1), no file involved.
-    if ((insitu_stats_on_ || insitu_pod_rank_ > 0) &&
+    if ((insitu_stats_on_ || insitu_pod_rank_ > 0 || insitu_var_on_) &&
         indexTimeSample % insitu_interval_ == 0)
     {
       insituField(indexTimeSample);
@@ -629,7 +629,7 @@ void SEMproxy::writeMetrics()
   m.addInt("insitu_stats", insitu_stats_on_ ? 1 : 0);
   m.addStr("insitu_where", insitu_stats_on_ ? (insitu_on_gpu_ ? "gpu" : "host") : "");
   m.addInt("insitu_pod_rank", insitu_pod_rank_);
-  m.addInt("insitu_interval", (insitu_stats_on_ || insitu_pod_rank_ > 0) ? insitu_interval_ : 0);
+  m.addInt("insitu_interval", (insitu_stats_on_ || insitu_pod_rank_ > 0 || insitu_var_on_) ? insitu_interval_ : 0);
   m.addInt("insitu_calls", insitu_calls_);
   m.addNum("t_insitu_stats_s", insitu_stats_s_);
   m.addNum("t_insitu_copy_s", insitu_copy_s_);
@@ -710,6 +710,14 @@ void SEMproxy::initInsitu(const SemProxyOptions& opt)
   insitu_folder_ = opt.insitu_folder;
   insitu_modes_ = opt.insitu_modes;
   insitu_pod_rank_ = opt.insitu_pod_rank;
+  insitu_var_on_ = opt.insitu_var_compare;
+  insitu_var_offsets_.clear();
+  {
+    std::stringstream ss(opt.insitu_var_offsets);
+    std::string tok;
+    while (std::getline(ss, tok, ',')) insitu_var_offsets_.push_back(std::stod(tok));
+    if (insitu_var_offsets_.empty()) insitu_var_offsets_.push_back(0.0);
+  }
   insitu_interval_ =
       opt.insitu_interval > 0 ? opt.insitu_interval : opt.snap_interval;
   if (insitu_interval_ <= 0) insitu_interval_ = 10;
@@ -724,7 +732,7 @@ void SEMproxy::initInsitu(const SemProxyOptions& opt)
   if (opt.insitu_stats && insitu_on_gpu_)
     throw std::runtime_error("--insitu-where gpu needs a Kokkos build");
 #endif
-  if (insitu_stats_on_ || opt.insitu_pod_rank > 0)
+  if (insitu_stats_on_ || opt.insitu_pod_rank > 0 || insitu_var_on_)
   {
     std::filesystem::create_directories(insitu_folder_);
     std::cout << "In-situ: every " << insitu_interval_ << " iterations, stats "
@@ -769,6 +777,47 @@ void SEMproxy::insituField(int indexTimeSample)
     insitu_stats_s_ += std::chrono::duration<double>(clock::now() - t0).count();
   }
 
+  if (insitu_var_on_)
+  {
+    // Variance comparison. The three algorithms run on the same field, each is
+    // timed alone (device ones are fenced). The host ones need the field copied
+    // (t_copy), which is the price of a non-parallel algorithm.
+    using clk = std::chrono::steady_clock;
+    auto secs = [](clk::time_point a) {
+      return std::chrono::duration<double>(clk::now() - a).count();
+    };
+    auto c0 = clk::now();
+#ifdef USE_KOKKOS
+    Kokkos::fence();
+#endif
+    insitu_host_buf_.resize(nbNodes);
+    for (int n = 0; n < nbNodes; n++) insitu_host_buf_[n] = pnGlobal(n, i1);
+    const double tCopy = secs(c0);
+    for (double off : insitu_var_offsets_)
+    {
+      VarRow row{indexTimeSample, off, 0, 0, 0, 0, 0, 0, 0, 0, tCopy, 0};
+      auto t = clk::now();
+      row.ref = insitu::varianceReference(insitu_host_buf_, off);
+      row.t_ref = secs(t);
+      t = clk::now();
+      row.welford = insitu::varianceWelfordSequential(insitu_host_buf_, off);
+      row.t_welford = secs(t);
+#ifdef USE_KOKKOS
+      t = clk::now();
+      row.naive = insitu::varianceNaiveOnDevice(pnGlobal, i1, nbNodes, off);
+      row.t_naive = secs(t);
+      t = clk::now();
+      row.chan =
+          insitu::varianceWelfordChanOnDevice(pnGlobal, i1, nbNodes, off);
+      row.t_chan = secs(t);
+      t = clk::now();  // full moments (min, max, skew, kurtosis...) for scale
+      insitu::momentsOnDevice(pnGlobal, i1, nbNodes, off);
+      row.t_moments = secs(t);
+#endif
+      insitu_var_rows_.push_back(row);
+    }
+  }
+
 #ifdef USE_KOKKOS
   if (insitu_pod_)
   {
@@ -782,7 +831,7 @@ void SEMproxy::insituField(int indexTimeSample)
 // Write the in-situ results (end of the run).
 void SEMproxy::finishInsitu()
 {
-  if (!insitu_stats_on_ && insitu_pod_rank_ == 0) return;
+  if (!insitu_stats_on_ && insitu_pod_rank_ == 0 && !insitu_var_on_) return;
   const std::string cols = insitu::statsCsvColumns();
 
   if (insitu_stats_on_)
@@ -814,6 +863,25 @@ void SEMproxy::finishInsitu()
       g << "," << a.m.max_abs << "," << a.t_peak << "," << a.m.energy * dt_
         << "\n";
     }
+  }
+
+  if (insitu_var_on_)
+  {
+    std::ofstream f(insitu_folder_ + "/insitu_variance_compare.csv");
+    if (!f) throw std::runtime_error("Cannot write insitu_variance_compare.csv");
+    f.precision(12);
+    f << "iteration,offset,var_ref,var_naive,var_welford,var_welford_chan,"
+         "relerr_naive,relerr_welford,relerr_welford_chan,t_naive_s,"
+         "t_welford_seq_s,t_welford_chan_s,t_moments_full_s,t_copy_s,t_ref_s\n";
+    auto rel = [](double v, double ref) {
+      return ref != 0.0 ? std::fabs(v - ref) / std::fabs(ref) : std::fabs(v);
+    };
+    for (const auto& r : insitu_var_rows_)
+      f << r.iteration << "," << r.offset << "," << r.ref << "," << r.naive
+        << "," << r.welford << "," << r.chan << "," << rel(r.naive, r.ref)
+        << "," << rel(r.welford, r.ref) << "," << rel(r.chan, r.ref) << ","
+        << r.t_naive << "," << r.t_welford << "," << r.t_chan << ","
+        << r.t_moments << "," << r.t_copy << "," << r.t_ref << "\n";
   }
 
 #ifdef USE_KOKKOS

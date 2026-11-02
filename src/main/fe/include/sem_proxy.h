@@ -144,6 +144,15 @@ class SEMproxy
   std::string insitu_folder_ = "insitu";
   bool insitu_modes_ = false;
   int insitu_pod_rank_ = 0;  // requested max rank (0 = POD off)
+  bool insitu_var_on_ = false;
+  std::vector<double> insitu_var_offsets_;
+  struct VarRow
+  {
+    int iteration;
+    double offset, ref, naive, welford, chan;
+    double t_naive, t_welford, t_chan, t_moments, t_copy, t_ref;
+  };
+  std::vector<VarRow> insitu_var_rows_;
   struct InsituRow
   {
     int iteration;

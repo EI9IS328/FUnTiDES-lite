@@ -45,6 +45,8 @@ class SemProxyOptions
                                     // (0 = same as --snap-interval)
   std::string insitu_folder = "insitu";  // output folder
   bool insitu_modes = false;        // also write the POD modes (N x rank floats)
+  bool insitu_var_compare = false;  // compare 3 variance algorithms (result+time)
+  std::string insitu_var_offsets = "0";  // comma list: offsets added to p
 
   // run metrics (timings, data sizes, parameters of the run)
   std::string metrics_file = "";  // JSON, one file per run ("" = disabled)
@@ -136,6 +138,14 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.insitu_folder))(
         "insitu-modes", "Also write the POD modes (insitu_pod_modes.bin)",
         cxxopts::value<bool>(o.insitu_modes))(
+        "insitu-var-compare",
+        "Compare naive E[x^2]-E[x]^2, classic Welford and Welford+Chan "
+        "variances of the field (accuracy and time)",
+        cxxopts::value<bool>(o.insitu_var_compare))(
+        "insitu-var-offsets",
+        "Comma-separated offsets added to the field before the variance "
+        "comparison (stress test: 0,1e3,1e5)",
+        cxxopts::value<std::string>(o.insitu_var_offsets))(
         "metrics-file", "Write the run metrics (timings, sizes) as JSON",
         cxxopts::value<std::string>(o.metrics_file))(
         "metrics-csv", "Append the run metrics as one row of this CSV file",
