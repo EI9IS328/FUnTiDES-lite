@@ -145,6 +145,23 @@ class SEMproxy
   bool insitu_modes_ = false;
   int insitu_pod_rank_ = 0;  // requested max rank (0 = POD off)
   bool insitu_var_on_ = false;
+  bool insitu_field_on_ = false;  // any analysis that looks at the field
+  bool insitu_any_ = false;       // any in-situ output at all
+  bool insitu_velocity_on_ = false;
+  bool insitu_svd_on_ = false;
+  bool insitu_maps_on_ = false;
+  int insitu_kmeans_k_ = 0;
+  double insitu_arrival_rel_ = 1e-3;
+  double insitu_r_free_ = 0.0;      // radius beyond which the wave hits a face
+  double insitu_global_max_ = 0.0;  // running max |p| over the analysed fields
+  int insitu_last_it_ = 0;
+  insitu::Ols insitu_ols_snap_;
+  std::unique_ptr<insitu::SismoGram> insitu_gram_;
+#ifdef USE_KOKKOS
+  std::unique_ptr<insitu::NodeMaps> insitu_maps_;
+#endif
+  double insitu_argmax_s_ = 0.0, insitu_maps_s_ = 0.0, insitu_velocity_s_ = 0.0;
+  double insitu_kmeans_s_ = 0.0, insitu_svd_s_ = 0.0;
   std::vector<double> insitu_var_offsets_;
   struct VarRow
   {
