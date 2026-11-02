@@ -193,6 +193,63 @@ def kmeans_regions(X, args, rng):
 # ----------------------------------------------------------------------------
 # C. Vitesse de propagation (régression) + SVD des sismogrammes
 # ----------------------------------------------------------------------------
+def node_maps(X, iters, arrival_rel=1e-3):
+    """Cartes par nœud sur toute la séquence : max |p|, première arrivée, instant du pic.
+    Mêmes définitions que la classe NodeMaps du code in-situ (insitu_analysis.h) :
+      premiere arrivee = 1er snapshot où |p| >= arrival_rel * (max global |p| vu jusque-là)
+    Ici X contient tous les snapshots (l'ad-hoc les a tous) ; en in-situ, les cartes
+    se mettent à jour pas à pas avec 3 valeurs par nœud."""
+    n, N = X.shape
+    max_abs = np.zeros(N, dtype=np.float32)
+    t_first = np.full(N, -1, dtype=np.int64)
+    t_peak = np.full(N, -1, dtype=np.int64)
+    m_run = 0.0
+    for k in range(n):
+        a = np.abs(X[k]).astype(np.float64)
+        m_run = max(m_run, float(a.max()))
+        pos = a > 0
+        new_first = pos & (t_first < 0) & (a >= arrival_rel * m_run)
+        t_first[new_first] = iters[k]
+        upd = pos & (a > max_abs.astype(np.float64))
+        max_abs[upd] = a[upd].astype(np.float32)
+        t_peak[upd] = iters[k]
+    return max_abs, t_first, t_peak, m_run
+
+
+def map_features(max_abs, t_first, t_peak, m_run, dt, last_it):
+    """3 descripteurs par nœud (identiques à KMeansMaps du code in-situ) :
+    t_first/t_fin, t_pic/t_fin (jamais atteint : 1) et log10(max|p|) borné à 10 décades."""
+    t_end = max(1, last_it) * dt
+    f0 = np.where(t_first < 0, 1.0, t_first * dt / t_end)
+    f1 = np.where(t_peak < 0, 1.0, t_peak * dt / t_end)
+    lo = np.log10(m_run) - 10.0 if m_run > 0 else -10.0
+    m = max_abs.astype(np.float64)
+    v = np.where(m > 1e-300, np.log10(np.maximum(m, 1e-300)), lo)
+    f2 = (np.clip(v, lo, lo + 10.0) - lo) / 10.0
+    return np.stack([f0, f1, f2], axis=1)
+
+
+def kmeans_on_maps(F, k, rng, sample=100_000):
+    """k-means (Lloyd, k-means++) appris sur un échantillon, étiquettes sur tous les nœuds ;
+    clusters numérotés par temps de première arrivée croissant du centre."""
+    fit_idx = rng.choice(len(F), size=min(sample, len(F)), replace=False)
+    C, _ = kmeans(F[fit_idx], k, rng, n_iter=100, n_init=3)
+    lab = np.empty(len(F), dtype=np.int64)
+    inertia = 0.0
+    for a0 in range(0, len(F), CHUNK):
+        d = sqdist(F[a0:a0 + CHUNK], C)
+        lab[a0:a0 + CHUNK] = d.argmin(1)
+        inertia += float(d.min(1).sum())
+    order = np.argsort(C[:, 0])
+    remap = np.empty(k, dtype=np.int64)
+    remap[order] = np.arange(k)
+    lab = remap[lab]
+    C = C[order]
+    return lab, {"k": int(k), "centroids": C.tolist(), "sizes": np.bincount(lab, minlength=k).tolist(),
+                 "inertia": inertia, "fit_sample": int(len(fit_idx)),
+                 "features": ["t_first/t_end", "t_peak/t_end", "log10_max_abs_scaled"]}
+
+
 def ols(x, y):
     """Droite y = a + b x par moindres carrés ; erreur-type de la pente et R^2."""
     n = len(x)
@@ -212,7 +269,7 @@ def pick_arrival(s, dt, coarse_rel=0.02, window=0.25):
     dans une fenêtre courte (évite les réflexions tardives)."""
     a = np.abs(s.astype(np.float64))
     i0 = int(np.argmax(a >= coarse_rel * a.max()))
-    i1 = min(len(a), i0 + int(window / dt))
+    i1 = min(len(a), i0 + int(round(window / dt)))
     return float((i0 + int(np.argmax(a[i0:i1]))) * dt)
 
 
@@ -227,29 +284,27 @@ def velocity_from_sismos(data, dt, coords, src):
             "residual_rms_s": fit["residual_rms"]}, dist, t_pick, fit
 
 
-def velocity_from_snapshots(X, iters, dt, xyz, src, bin_m=10.0, margin=30.0, r_min=100.0):
-    """Position radiale du MAXIMUM de |p| (crête de l'ondelette) en fonction du temps.
-    La crête se propage à c ; un seuil relatif sur le « front » serait biaisé car
-    l'amplitude décroît en 1/r. Valable tant que la crête n'a pas touché une face."""
-    r = np.linalg.norm(xyz - np.array(src, dtype=np.float32), axis=1)
+def velocity_from_snapshots(X, iters, dt, xyz, src, margin=30.0, r_min=100.0):
+    """Rayon de la crête = distance à la source du nœud où |p| est maximal, en fonction
+    du temps (la crête de l'ondelette se propage à c ; un seuil relatif sur le « front »
+    serait biaisé car l'amplitude décroît en 1/r). Valable tant que la crête n'a pas
+    touché une face. Même règle que le code in-situ (--insitu-velocity)."""
+    r = np.linalg.norm(xyz.astype(np.float64) - np.array(src, dtype=np.float64), axis=1)
     lo, hi = xyz.min(0), xyz.max(0)
     r_free = float(min((np.array(src) - lo).min(), (hi - np.array(src)).min())) - margin
-    ib = (r / bin_m).astype(np.int64)
-    nb = int(ib.max()) + 1
     t, rf = [], []
     for k, it in enumerate(iters):
-        prof = np.zeros(nb)
-        np.maximum.at(prof, ib, np.abs(X[k]))
-        if prof.max() <= 0:
+        a = np.abs(X[k])
+        if a.max() <= 0:
             continue
-        rr = (int(np.argmax(prof)) + 0.5) * bin_m
+        rr = float(r[int(np.argmax(a))])
         if r_min <= rr <= r_free:
             t.append(it * dt); rf.append(rr)
     if len(t) < 3:
         return None
     fit, _ = ols(np.array(t), np.array(rf))
     return {"c_estimated": fit["slope"], "c_stderr": fit["slope_stderr"], "r2": fit["r2"],
-            "n_snapshots_used": fit["n"], "free_radius_m": r_free, "radial_bin_m": bin_m,
+            "n_snapshots_used": fit["n"], "free_radius_m": r_free,
             "t": t, "front_radius": rf, "fit_intercept": fit["intercept"]}
 
 
@@ -314,6 +369,36 @@ def fig_kmeans(plt, out, labels, info, curves, times, xyz, src):
     fig.tight_layout(); fig.savefig(os.path.join(out, "fig_kmeans.png"), dpi=150, bbox_inches="tight"); plt.close(fig)
 
 
+def fig_kmeans_maps(plt, out, labels, maps, dt, xyz, src, info):
+    from matplotlib.colors import ListedColormap
+    from matplotlib.patches import Patch
+    max_abs, t_first, t_peak, m_run = maps
+    k = info["k"]
+    plane = io.Plane(xyz, 2, src[2])
+    fig, axs = plt.subplots(1, 3, figsize=(15, 4.2))
+    g = plane.extract(labels.astype(np.float32))
+    axs[0].pcolormesh(plane.uh, plane.uv, g, cmap=ListedColormap(CAT[:k]), vmin=-0.5, vmax=k - 0.5,
+                      shading="nearest", rasterized=True)
+    axs[0].set_title(f"k-means sur les cartes (k = {k})", fontsize=10)
+    axs[0].legend(handles=[Patch(color=CAT[j], label=f"région {j + 1} ({100 * info['sizes'][j] / len(labels):.1f} %)")
+                           for j in range(k)], loc="lower left", fontsize=7.5)
+    tf = np.where(t_first < 0, np.nan, t_first * dt).astype(np.float32)
+    im = axs[1].pcolormesh(plane.uh, plane.uv, plane.extract(tf), cmap="viridis", shading="nearest", rasterized=True)
+    axs[1].set_title("carte des temps de première arrivée (s)", fontsize=10)
+    fig.colorbar(im, ax=axs[1], fraction=0.046)
+    la = np.log10(np.maximum(max_abs.astype(np.float64), 1e-300)).astype(np.float32)
+    im = axs[2].pcolormesh(plane.uh, plane.uv, plane.extract(la), cmap="viridis",
+                           vmin=np.log10(m_run) - 6, vmax=np.log10(m_run), shading="nearest", rasterized=True)
+    axs[2].set_title("carte de l'amplitude maximale (log10 |p|)", fontsize=10)
+    fig.colorbar(im, ax=axs[2], fraction=0.046)
+    for a in axs:
+        a.set_aspect("equal"); a.grid(False)
+        a.set_xlabel(f"{io.Plane.NAMES[plane.h]} (m)")
+    axs[0].set_ylabel(f"{io.Plane.NAMES[plane.v]} (m)")
+    fig.suptitle(plane.label(), x=0.01, ha="left", fontsize=9, color=io.INK2)
+    fig.tight_layout(); fig.savefig(os.path.join(out, "fig_kmeans_maps.png"), dpi=150); plt.close(fig)
+
+
 def fig_velocity(plt, out, vs, dist, t_pick, fit, vsnap, c_true):
     panels = int(vs is not None) + int(vsnap is not None)
     if panels == 0:
@@ -356,6 +441,9 @@ def main():
     ap.add_argument("--kmax", type=int, default=6)
     ap.add_argument("--kmeans-sample", type=int, default=100_000, help="nœuds utilisés pour l'apprentissage")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--arrival-rel", type=float, default=1e-3,
+                    help="première arrivée : |p| >= arrival_rel * max global |p| vu jusque-là")
+    ap.add_argument("--maps-k", type=int, default=3, help="k du k-means sur les cartes (comparaison in-situ)")
     args = ap.parse_args()
 
     os.makedirs(args.out, exist_ok=True)
@@ -377,6 +465,16 @@ def main():
         labels, info, curves = kmeans_regions(X, args, rng)
     results["kmeans"] = info
     print(f"k-means : k = {info['k']}, tailles {[round(f, 3) for f in info['size_fraction']]}")
+
+    with probe.timer("compute"):
+        mp = node_maps(X, iters, args.arrival_rel)
+        Fm = map_features(*mp, dt, int(iters[-1]))
+        labels_m, info_m = kmeans_on_maps(Fm, args.maps_k, rng)
+    results["kmeans_maps"] = info_m
+    results["arrival_rel"] = args.arrival_rel
+    results["maps_last_iteration"] = int(iters[-1])
+    labels_m.astype(np.int8).tofile(os.path.join(args.out, "kmeans_maps_labels.bin"))
+    print(f"k-means sur cartes : k = {info_m['k']}, tailles {[round(x / len(labels_m), 3) for x in info_m['sizes']]}")
 
     with probe.timer("compute"):
         vsnap = velocity_from_snapshots(X, iters, dt, xyz, args.src)
@@ -404,6 +502,7 @@ def main():
         fig_pod(plt, args.out, results["pod"], modes, xyz, args.src)
         fig_kmeans(plt, args.out, labels, info, curves, times, xyz, args.src)
         fig_velocity(plt, args.out, vs, dist, t_pick, fit, vsnap, args.c_model)
+        fig_kmeans_maps(plt, args.out, labels_m, mp, dt, xyz, args.src, info_m)
 
     with open(os.path.join(args.out, "ml_results.json"), "w") as f:
         json.dump(results, f, indent=1)
