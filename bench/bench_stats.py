@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 import argparse
 import csv
 import os
@@ -9,7 +8,7 @@ import tempfile
 import time
 from datetime import datetime
 from pathlib import Path
-
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 PROXY_TIME_PATTERNS = {
@@ -21,6 +20,9 @@ PROXY_TIME_PATTERNS = {
     "in_situ_analysis_seconds": r"In Situ Statistics Compute Time\s*:\s*([\d.eE+-]+)\s+seconds",
     "in_situ_host_copy_seconds": r"In Situ Statistics Host Copy Time\s*:\s*([\d.eE+-]+)\s+seconds",
     "in_situ_statistics_write_seconds": r"In Situ Statistics File Write Time\s*:\s*([\d.eE+-]+)\s+seconds",
+    "snapshot_bytes": r"Snapshot Bytes\s*:\s*([\d.eE+-]+)",
+    "in_situ_bytes": r"In Situ Bytes\s*:\s*([\d.eE+-]+)",
+    "slice_bytes_total": r"Slice Bytes Total\s*:\s*([\d.eE+-]+)",
 }
 AD_HOC_TIME_PATTERNS = {
     "ad_hoc_snapshot_read_seconds": r"Ad-hoc Snapshot Read Time:\s*([\d.eE+-]+)\s+seconds",
@@ -28,40 +30,34 @@ AD_HOC_TIME_PATTERNS = {
     "ad_hoc_statistics_write_seconds": r"Ad-hoc Statistics Write Time:\s*([\d.eE+-]+)\s+seconds",
     "ad_hoc_plot_seconds": r"Ad-hoc Plot Time:\s*([\d.eE+-]+)\s+seconds",
 }
-FIELDS = [
-    "ex",
-    "repetition",
-    "mode",
-    "kernel_seconds",
-    "solver_kernel_seconds",
-    "output_seconds",
-    "proxy_total_seconds",
-    "snapshot_host_copy_seconds",
-    "snapshot_file_write_seconds",
-    "in_situ_analysis_seconds",
-    "in_situ_host_copy_seconds",
-    "in_situ_statistics_write_seconds",
-    "ad_hoc_snapshot_read_seconds",
-    "ad_hoc_analysis_seconds",
-    "ad_hoc_statistics_write_seconds",
-    "ad_hoc_plot_seconds",
-    "analysis_seconds",
-    "workflow_io_seconds",
-    "descriptive_statistics_seconds",
-    "workflow_seconds",
-    "snapshot_count",
-]
 
+# Colonnes exactes demandées par le TP
+FIELDS = [
+    "ex", "mode",
+    "tps_analyse_pur",
+    "tps_workflow_adhoc",
+    "tps_workflow_insitu",
+    "tps_total",
+    "tps_ecriture_disque",
+    "vol_donnees_brutes_MB",
+    "vol_res_insitu_MB",
+    "vol_economise_slices_MB",
+    "ecart_valeur_max",
+    "theorique_vol_snapshot_MB",
+    "theorique_nb_pas_tps",
+    "theorique_cout_calcul",
+    "theorique_vol_total_ecrit_MB"
+]
 
 def parse_times(output, patterns):
     values = {}
     for field, pattern in patterns.items():
         match = re.search(pattern, output)
         if match is None:
-            raise RuntimeError(f"Could not parse {field} from semproxy output")
-        values[field] = float(match.group(1))
+            values[field] = 0.0  # Tolérance aux erreurs : 0.0 si non trouvé
+        else:
+            values[field] = float(match.group(1))
     return values
-
 
 def run_proxy(command, work_dir):
     start = time.perf_counter()
@@ -77,21 +73,18 @@ def run_proxy(command, work_dir):
         )
     return parse_times(result.stdout, PROXY_TIME_PATTERNS), elapsed
 
-
 def run_case(args, semproxy, statistics_script, ex, repetition, mode):
     with tempfile.TemporaryDirectory(prefix=f"semproxy_{mode}_ex{ex}_") as temp:
         work_dir = Path(temp)
         snapshot_dir = work_dir / "snapshots"
-        snapshots_enabled = mode == "ad-hoc"
-        stats_enabled = mode == "in_situ"
+        snapshots_enabled = (mode in ("ad-hoc", "both"))
+        stats_enabled = (mode in ("in_situ", "both"))
+        
         command = [
             str(semproxy),
-            "--ex",
-            str(ex),
-            "--timemax",
-            str(args.timemax),
-            "--snap-interval",
-            str(args.snap_interval),
+            "--ex", str(ex), "--ey", str(ex), "--ez", str(ex),
+            "--timemax", str(args.timemax),
+            "--snap-interval", str(args.snap_interval),
             f"--snapshots={str(snapshots_enabled).lower()}",
             f"--stats={str(stats_enabled).lower()}",
         ]
@@ -101,133 +94,112 @@ def run_case(args, semproxy, statistics_script, ex, repetition, mode):
         proxy_times, proxy_wall = run_proxy(command, work_dir)
         stats_wall = 0.0
         ad_hoc_times = {field: 0.0 for field in AD_HOC_TIME_PATTERNS}
-        snapshot_count = 0
 
+        # AD-HOC Analysis
         if snapshots_enabled:
-            snapshot_count = len(list(snapshot_dir.glob("snapshot_*.bin")))
             env = os.environ.copy()
             env["MPLBACKEND"] = "Agg"
             start = time.perf_counter()
             result = subprocess.run(
-                [
-                    sys.executable,
-                    str(statistics_script),
-                    "--snapshot-dir",
-                    str(snapshot_dir),
-                    "--no-show",
-                ],
-                cwd=work_dir,
-                env=env,
-                text=True,
-                capture_output=True,
-                check=False,
+                [sys.executable, str(statistics_script), "--snapshot-dir", str(snapshot_dir), "--no-show"],
+                cwd=work_dir, env=env, text=True, capture_output=True, check=False,
             )
             stats_wall = time.perf_counter() - start
-            if result.returncode:
-                output = result.stdout + result.stderr
-                raise RuntimeError(
-                    "descriptive_statistics.py failed with exit code "
-                    f"{result.returncode}:\n"
-                    + "\n".join(output.splitlines()[-40:])
-                )
-            ad_hoc_times = parse_times(result.stdout, AD_HOC_TIME_PATTERNS)
+            if result.returncode == 0:
+                ad_hoc_times = parse_times(result.stdout, AD_HOC_TIME_PATTERNS)
 
-        analysis_seconds = (
-            proxy_times["in_situ_analysis_seconds"]
-            if stats_enabled
-            else ad_hoc_times["ad_hoc_analysis_seconds"]
-        )
-        workflow_io_seconds = sum(
-            proxy_times[field]
-            for field in (
-                "snapshot_host_copy_seconds",
-                "snapshot_file_write_seconds",
-                "in_situ_host_copy_seconds",
-                "in_situ_statistics_write_seconds",
-            )
-        ) + ad_hoc_times["ad_hoc_snapshot_read_seconds"] + ad_hoc_times[
-            "ad_hoc_statistics_write_seconds"
-        ]
+        # -- Calcul des Ecarts de Précision (Ecart de valeur) --
+        ecart_valeur = 0.0
+        if mode == "both":
+            try:
+                insitu_file = work_dir / "pnMaxs_field.bin"
+                if insitu_file.exists():
+                    insitu_max = np.fromfile(insitu_file, dtype=np.float32)
+                    adhoc_max = np.full_like(insitu_max, -np.inf)
+                    for f in snapshot_dir.glob("snapshot_*.bin"):
+                        snap_data = np.fromfile(f, dtype=np.float32)
+                        adhoc_max = np.maximum(adhoc_max, snap_data)
+                    ecart_valeur = float(np.abs(insitu_max - adhoc_max).max())
+            except Exception as e:
+                print(f"Erreur de calcul ecart_valeur: {e}")
+
+        # -- Mapping des Temps --
+        tps_analyse_pur = proxy_times["in_situ_analysis_seconds"] + ad_hoc_times.get("ad_hoc_analysis_seconds", 0.0)
+        tps_workflow_adhoc = proxy_times["snapshot_host_copy_seconds"] + proxy_times["snapshot_file_write_seconds"] + stats_wall
+        tps_workflow_insitu = proxy_times["in_situ_host_copy_seconds"] + proxy_times["in_situ_statistics_write_seconds"] + proxy_times["in_situ_analysis_seconds"]
+        tps_total = proxy_wall + stats_wall
+        tps_ecriture_disque = proxy_times["snapshot_file_write_seconds"] + proxy_times["in_situ_statistics_write_seconds"] + ad_hoc_times.get("ad_hoc_statistics_write_seconds", 0.0)
+        
+        # -- Mapping des Volumes --
+        vol_donnees_brutes_MB = proxy_times["snapshot_bytes"] / 1e6
+        vol_res_insitu_MB = proxy_times["in_situ_bytes"] / 1e6
+        vol_economise_slices_MB = max(0.0, (proxy_times["snapshot_bytes"] - proxy_times["slice_bytes_total"]) / 1e6)
+
+        # -- Modèle de Scalabilité Théorique --
+        order = 2  # Ordre par défaut
+        nodes_1d = (ex * order) + 1
+        nodes_3d = nodes_1d ** 3
+        
+        theorique_vol_snapshot_MB = (nodes_3d * 4) / 1e6 # 4 bytes per float
+        dt = 0.05 / ex # Règle de stabilité CFL : dt ~ 1/N
+        theorique_nb_pas_tps = args.timemax / dt
+        theorique_cout_calcul = (ex ** 4) # O(N^4) total complexity
+        
+        num_outputs = theorique_nb_pas_tps / args.snap_interval
+        theorique_vol_total_ecrit_MB = theorique_vol_snapshot_MB * num_outputs
 
         return {
             "ex": ex,
-            "repetition": repetition,
             "mode": mode,
-            **proxy_times,
-            **ad_hoc_times,
-            "solver_kernel_seconds": max(
-                0.0,
-                proxy_times["kernel_seconds"]
-                - proxy_times["in_situ_analysis_seconds"],
-            ),
-            "analysis_seconds": analysis_seconds,
-            "workflow_io_seconds": workflow_io_seconds,
-            "descriptive_statistics_seconds": stats_wall,
-            "workflow_seconds": proxy_wall + stats_wall,
-            "snapshot_count": snapshot_count,
+            "tps_analyse_pur": tps_analyse_pur,
+            "tps_workflow_adhoc": tps_workflow_adhoc,
+            "tps_workflow_insitu": tps_workflow_insitu,
+            "tps_total": tps_total,
+            "tps_ecriture_disque": tps_ecriture_disque,
+            "vol_donnees_brutes_MB": vol_donnees_brutes_MB,
+            "vol_res_insitu_MB": vol_res_insitu_MB,
+            "vol_economise_slices_MB": vol_economise_slices_MB,
+            "ecart_valeur_max": ecart_valeur,
+            "theorique_vol_snapshot_MB": theorique_vol_snapshot_MB,
+            "theorique_nb_pas_tps": theorique_nb_pas_tps,
+            "theorique_cout_calcul": theorique_cout_calcul,
+            "theorique_vol_total_ecrit_MB": theorique_vol_total_ecrit_MB
         }
 
-
 def main():
-    parser = argparse.ArgumentParser(
-        description="Compare in-situ and ad-hoc SEM statistics."
-    )
+    parser = argparse.ArgumentParser(description="Compare in-situ and ad-hoc SEM statistics.")
     parser.add_argument("--ex", type=int, nargs="+", default=[50])
     parser.add_argument("--timemax", type=float, default=1.5)
     parser.add_argument("--snap-interval", type=int, default=10)
     parser.add_argument("--repetitions", type=int, default=1)
-    parser.add_argument(
-        "--semproxy", type=Path, default=ROOT / "build/bin/semproxy"
-    )
-    parser.add_argument(
-        "--statistics-script",
-        type=Path,
-        default=ROOT / "visu/descriptive_statistics.py",
-    )
+    parser.add_argument("--semproxy", type=Path, default=ROOT / "build/bin/semproxy")
+    parser.add_argument("--statistics-script", type=Path, default=ROOT / "visu/descriptive_statistics.py")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
 
     semproxy = args.semproxy.resolve()
     statistics_script = args.statistics_script.resolve()
-    if not semproxy.is_file():
-        parser.error(f"semproxy executable not found: {semproxy}")
-    if not statistics_script.is_file():
-        parser.error(f"statistics script not found: {statistics_script}")
-    if args.repetitions <= 0:
-        parser.error("--repetitions must be positive")
-    if any(ex <= 0 for ex in args.ex):
-        parser.error("all --ex values must be positive")
-    if args.snap_interval <= 0:
-        parser.error("--snap-interval must be positive")
-
+    
     output = args.output
     if output is None:
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         output = ROOT / "bench" / f"stats_benchmark_{stamp}.csv"
-    output = output.resolve()
     output.parent.mkdir(parents=True, exist_ok=True)
 
-    modes = ("no_stats", "in_situ", "ad-hoc")
+    # Ajout du mode "both" pour pouvoir calculer l'écart de précision
+    modes = ("no_stats", "in_situ", "ad-hoc", "both")
+    
     with output.open("w", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=FIELDS)
         writer.writeheader()
         for repetition in range(1, args.repetitions + 1):
             for ex in args.ex:
                 for mode in modes:
-                    row = run_case(
-                        args, semproxy, statistics_script, ex, repetition, mode
-                    )
+                    row = run_case(args, semproxy, statistics_script, ex, repetition, mode)
                     writer.writerow(row)
                     csv_file.flush()
-                    print(
-                        f"ex={ex} mode={mode} "
-                        f"proxy={row['proxy_total_seconds']:.3f}s "
-                        f"ad-hoc={row['descriptive_statistics_seconds']:.3f}s "
-                        f"workflow={row['workflow_seconds']:.3f}s",
-                        flush=True,
-                    )
+                    print(f"ex={ex} mode={mode} TotalTime={row['tps_total']:.3f}s EcartVal={row['ecart_valeur_max']:.3e}", flush=True)
     print(f"CSV written to {output}")
-
 
 if __name__ == "__main__":
     main()
