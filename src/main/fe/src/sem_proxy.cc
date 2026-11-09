@@ -1,10 +1,3 @@
-//************************************************************************
-//   proxy application v.0.0.1
-//
-//  .cpp: the main interface of  proxy application
-//
-//************************************************************************
-
 #include "sem_proxy.h"
 
 #include <cartesian_struct_builder.h>
@@ -162,8 +155,8 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
 
 void SEMproxy::run()
 {
-  time_point<system_clock> startComputeTime, startOutputTime, totalComputeTime,
-      totalOutputTime;
+  std::chrono::steady_clock::time_point startComputeTime, startOutputTime,
+      totalComputeTime, totalOutputTime;
 
   SEMsolverDataAcoustic solverData(i1, i2, myRHSTerm, pnGlobal, rhsElement,
                                    rhsWeights);
@@ -179,7 +172,7 @@ void SEMproxy::run()
   for (int indexTimeSample = 0; indexTimeSample < num_sample_;
        indexTimeSample++)
   {
-    startComputeTime = system_clock::now();
+    startComputeTime = std::chrono::steady_clock::now();
     m_solver->computeOneStep(dt_, indexTimeSample, solverData);
 #ifdef USE_KOKKOS
     Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
@@ -189,7 +182,7 @@ void SEMproxy::run()
     if (is_statistics_ && indexTimeSample % snap_time_interval_ == 0) {
       const auto statisticsStart = std::chrono::steady_clock::now();
       const float median_step = 0.5f;
-      #ifdef USE_KOKKOS 
+      #ifdef USE_KOKKOS   
         Kokkos::parallel_for(m_mesh->getNumberOfNodes(), KOKKOS_LAMBDA (const int i) {
           float current = pnGlobal(i, i1);
           if (current > pnMaxs(i, 0)) {
@@ -239,12 +232,12 @@ void SEMproxy::run()
     }
 
 
-    totalComputeTime += system_clock::now() - startComputeTime;
+    totalComputeTime += std::chrono::steady_clock::now() - startComputeTime;
     t_compute_s_ += std::chrono::duration<double>(
-                        system_clock::now() - startComputeTime)
+                        std::chrono::steady_clock::now() - startComputeTime)
                         .count();
 
-    startOutputTime = system_clock::now();
+    startOutputTime = std::chrono::steady_clock::now();
 
     if (indexTimeSample % 50 == 0)
     {
@@ -303,8 +296,7 @@ void SEMproxy::run()
         }
         
         // As soon as both receivers are hit, calculate and print the speed once
-        if (rcv0_hit && rcv1_hit && 
-           (arrival_iter_0 == indexTimeSample || arrival_iter_1 == indexTimeSample)) 
+        if (rcv0_hit && rcv1_hit && wave_speed < 0.0f) 
         {
             // Distance from source to receiver 0
             float d0 = std::sqrt(std::pow(rcv_coords_[0][0] - src_coord_[0], 2) +
@@ -336,7 +328,7 @@ void SEMproxy::run()
     solverData.m_i1 = solverData.m_i2;
     solverData.m_i2 = tmp;
 
-    totalOutputTime += system_clock::now() - startOutputTime;
+    totalOutputTime += std::chrono::steady_clock::now() - startOutputTime;
   }
 
   if (is_sismos_) saveSismos();
@@ -377,16 +369,32 @@ void SEMproxy::run()
          << snap_bytes_ << " bytes, " << snap_write_seconds_ << " seconds."
          << endl;
   }
-        cout << "---- Snapshot Host Copy Time : " << snap_host_copy_seconds_
-          << " seconds." << endl;
-        cout << "---- Snapshot File Write Time : " << snap_write_seconds_
-          << " seconds." << endl;
-        cout << "---- In Situ Statistics Compute Time : "
-          << statistics_compute_seconds_ << " seconds." << endl;
-        cout << "---- In Situ Statistics Host Copy Time : "
-          << statistics_host_copy_seconds_ << " seconds." << endl;
-        cout << "---- In Situ Statistics File Write Time : "
-          << statistics_write_seconds_ << " seconds." << endl;
+  cout << "---- Snapshot Host Copy Time : " << snap_host_copy_seconds_
+       << " seconds." << endl;
+  cout << "---- Snapshot File Write Time : " << snap_write_seconds_
+       << " seconds." << endl;
+  cout << "---- In Situ Statistics Compute Time : "
+       << statistics_compute_seconds_ << " seconds." << endl;
+  cout << "---- In Situ Statistics Host Copy Time : "
+       << statistics_host_copy_seconds_ << " seconds." << endl;
+  cout << "---- In Situ Statistics File Write Time : "
+       << statistics_write_seconds_ << " seconds." << endl;
+
+  // Affichage explicite des volumes pour le script d'analyse
+  cout << "---- Snapshot Bytes : " << snap_bytes_ << endl;
+  unsigned long long in_situ_b = 0;
+  if (is_statistics_) {
+      // Taille des 4 statistiques stockées : max, min, mean, median (1 float par noeud)
+      in_situ_b = static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 4 * sizeof(float);
+  }
+  cout << "---- In Situ Bytes : " << in_situ_b << endl;
+  
+  // Volume théorique d'une slice 2D pour l'analyse (Etape 3 du TP)
+  unsigned long long nodes_2d = (nb_elements_[0] * m_mesh->getOrder() + 1) * 
+                                (nb_elements_[1] * m_mesh->getOrder() + 1);
+  unsigned long long slice_bytes = snap_count_ * nodes_2d * sizeof(float);
+  cout << "---- Slice Bytes Total : " << slice_bytes << endl;
+
   cout << "------------------------------------------------ " << endl;
 
   writeMetrics();
