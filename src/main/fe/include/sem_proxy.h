@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "insitu_analysis.h"
 #include "sem_proxy_options.h"
 
 /**
@@ -142,6 +143,61 @@ class SEMproxy
   double statistics_compute_seconds_ = 0.0;
   double statistics_host_copy_seconds_ = 0.0;
   double statistics_write_seconds_ = 0.0;
+
+  // in-situ analyses (see insitu_analysis.h)
+  void initInsitu(const SemProxyOptions& opt);
+  void insituField(int indexTimeSample);   // stats + POD of newest field
+  void finishInsitu();                     // write the results
+  bool insitu_stats_on_ = false;
+  bool insitu_on_gpu_ = true;
+  int insitu_interval_ = 10;
+  std::string insitu_folder_ = "insitu";
+  bool insitu_modes_ = false;
+  int insitu_pod_rank_ = 0;  // requested max rank (0 = POD off)
+  bool insitu_var_on_ = false;
+  bool insitu_field_on_ = false;  // any analysis that looks at the field
+  bool insitu_any_ = false;       // any in-situ output at all
+  bool insitu_velocity_on_ = false;
+  bool insitu_svd_on_ = false;
+  bool insitu_maps_on_ = false;
+  int insitu_kmeans_k_ = 0;
+  double insitu_arrival_rel_ = 1e-3;
+  double insitu_r_free_ = 0.0;      // radius beyond which the wave hits a face
+  double insitu_global_max_ = 0.0;  // running max |p| over the analysed fields
+  int insitu_last_it_ = 0;
+  insitu::Ols insitu_ols_snap_;
+  std::unique_ptr<insitu::SismoGram> insitu_gram_;
+#ifdef USE_KOKKOS
+  std::unique_ptr<insitu::NodeMaps> insitu_maps_;
+#endif
+  double insitu_argmax_s_ = 0.0, insitu_maps_s_ = 0.0, insitu_velocity_s_ = 0.0;
+  double insitu_kmeans_s_ = 0.0, insitu_svd_s_ = 0.0;
+  std::vector<double> insitu_var_offsets_;
+  struct VarRow
+  {
+    int iteration;
+    double offset, ref, naive, welford, chan;
+    double t_naive, t_welford, t_chan, t_moments, t_copy, t_ref;
+  };
+  std::vector<VarRow> insitu_var_rows_;
+  struct InsituRow
+  {
+    int iteration;
+    insitu::Moments m;
+  };
+  std::vector<InsituRow> insitu_rows_;
+  std::vector<insitu::SismoAccumulator> insitu_sismo_;
+  std::vector<float> insitu_host_buf_;
+#ifdef USE_KOKKOS
+  std::unique_ptr<insitu::StreamingPOD> insitu_pod_;
+#endif
+  int insitu_calls_ = 0;
+  double insitu_stats_s_ = 0.0;   // field statistics (incl. copy on host path)
+  double insitu_copy_s_ = 0.0;    // copy device -> host (host path only)
+  double insitu_pod_s_ = 0.0;     // streaming POD update
+  double insitu_sismo_s_ = 0.0;   // sismo accumulators
+  unsigned long long insitu_copy_bytes_ = 0;    // field bytes sent to the host
+  unsigned long long insitu_result_bytes_ = 0;  // reduction results read back
 
   // physics
   bool isElastic_;

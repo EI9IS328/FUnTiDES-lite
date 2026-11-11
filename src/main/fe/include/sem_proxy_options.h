@@ -38,6 +38,22 @@ class SemProxyOptions
   std::string snap_folder = "snapshots";        
   bool stats = false;
 
+  // in-situ analyses (computed during the run, no file is read)
+  bool insitu_stats = false;        // Welford statistics of pnGlobal + sismos
+  std::string insitu_where = "gpu"; // gpu: parallel_reduce | host: copy first
+  int insitu_pod_rank = 0;          // streaming POD, max number of modes (0=off)
+  int insitu_interval = 0;          // iterations between two in-situ analyses
+                                    // (0 = same as --snap-interval)
+  std::string insitu_folder = "insitu";  // output folder
+  bool insitu_modes = false;        // also write the POD modes (N x rank floats)
+  bool insitu_velocity = false;     // wave speed: snapshots (streaming) + sismos
+  bool insitu_sismo_svd = false;    // singular values of the sismo matrix (flux)
+  int insitu_kmeans = 0;            // k-means (k in [2,8]) on per-node maps
+  bool insitu_maps = false;         // per-node maps (max |p|, first arrival, peak)
+  float insitu_arrival_rel = 1e-3f; // first arrival: |p| >= rel * running max
+  bool insitu_var_compare = false;  // compare 3 variance algorithms (result+time)
+  std::string insitu_var_offsets = "0";  // comma list: offsets added to p
+
   // run metrics (timings, data sizes, parameters of the run)
   std::string metrics_file = "";  // JSON, one file per run ("" = disabled)
   std::string metrics_csv = "";   // CSV, one row appended per run
@@ -47,6 +63,14 @@ class SemProxyOptions
   {
     if ((snapshots || stats) && snap_interval <= 0)
       throw std::runtime_error("snap-interval must be > 0");
+    if (insitu_where != "gpu" && insitu_where != "host")
+      throw std::runtime_error("insitu-where must be gpu or host");
+    if (insitu_kmeans != 0 && (insitu_kmeans < 2 || insitu_kmeans > 8))
+      throw std::runtime_error("insitu-kmeans must be 0 or in [2, 8]");
+    if (insitu_pod_rank < 0 || insitu_pod_rank > 63)
+      throw std::runtime_error("insitu-pod-rank must be in [0, 63]");
+    if (insitu_interval < 0)
+      throw std::runtime_error("insitu-interval must be >= 0");
     if (order < 1) throw std::runtime_error("order must be >= 1");
     if (ex <= 0 || ey <= 0 || ez <= 0)
       throw std::runtime_error("ex/ey/ez must be > 0");
@@ -107,6 +131,47 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.receivers_file))(
         "sismo-folder", "Output folder of the sismograms (default = sismos)",
         cxxopts::value<std::string>(o.sismo_folder))(
+        "insitu-stats",
+        "In-situ Welford statistics of the pressure field and of the sismos",
+        cxxopts::value<bool>(o.insitu_stats))(
+        "insitu-where",
+        "Where the field statistics are computed: gpu (parallel_reduce, only "
+        "the result is read) or host (the field is copied first)",
+        cxxopts::value<std::string>(o.insitu_where))(
+        "insitu-pod-rank",
+        "In-situ streaming POD with at most this many modes (0 = off)",
+        cxxopts::value<int>(o.insitu_pod_rank))(
+        "insitu-interval",
+        "Iterations between two in-situ analyses (0 = --snap-interval)",
+        cxxopts::value<int>(o.insitu_interval))(
+        "insitu-folder", "Output folder of the in-situ results",
+        cxxopts::value<std::string>(o.insitu_folder))(
+        "insitu-modes", "Also write the POD modes (insitu_pod_modes.bin)",
+        cxxopts::value<bool>(o.insitu_modes))(
+        "insitu-velocity",
+        "In-situ wave speed: regression of the crest radius (snapshots, "
+        "streaming) and arrival times (sismos)",
+        cxxopts::value<bool>(o.insitu_velocity))(
+        "insitu-sismo-svd",
+        "In-situ singular values of the sismo matrix (streaming Gram matrix)",
+        cxxopts::value<bool>(o.insitu_sismo_svd))(
+        "insitu-kmeans",
+        "In-situ k-means (k in 2..8) on streaming per-node maps (0 = off)",
+        cxxopts::value<int>(o.insitu_kmeans))(
+        "insitu-maps",
+        "Write per-node maps: max |p|, first arrival, peak time",
+        cxxopts::value<bool>(o.insitu_maps))(
+        "insitu-arrival-rel",
+        "First-arrival threshold relative to the running max |p| (default 1e-3). Amplitude decays like 1/r: a threshold too close to 1 never reaches far nodes",
+        cxxopts::value<float>(o.insitu_arrival_rel))(
+        "insitu-var-compare",
+        "Compare naive E[x^2]-E[x]^2, classic Welford and Welford+Chan "
+        "variances of the field (accuracy and time)",
+        cxxopts::value<bool>(o.insitu_var_compare))(
+        "insitu-var-offsets",
+        "Comma-separated offsets added to the field before the variance "
+        "comparison (stress test: 0,1e3,1e5)",
+        cxxopts::value<std::string>(o.insitu_var_offsets))(
         "metrics-file", "Write the run metrics (timings, sizes) as JSON",
         cxxopts::value<std::string>(o.metrics_file))(
         "metrics-csv", "Append the run metrics as one row of this CSV file",
