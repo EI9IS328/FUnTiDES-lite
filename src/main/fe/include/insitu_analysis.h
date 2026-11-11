@@ -395,6 +395,8 @@ inline Moments momentsOnDevice(const arrayReal& field, int col, int nNodes,
 // computation in long double (mean first, then the sum of squared deviations).
 // ---------------------------------------------------------------------------
 
+#endif  // USE_KOKKOS (host-only helpers below, also needed by the vector build)
+
 /// Sums needed by the naive formula.
 struct Sums
 {
@@ -523,7 +525,6 @@ inline double varianceNaiveOnDevice(const arrayReal& field, int col, int nNodes,
   Kokkos::fence();
   return varianceFromSums(s);
 }
-#endif  // USE_KOKKOS
 
 // ---------------------------------------------------------------------------
 // 2. Streaming POD (incremental SVD)
@@ -759,12 +760,16 @@ class StreamingPOD
 // 4. Position of the wave peak (velocity), per-node maps, k-means on the maps
 // ---------------------------------------------------------------------------
 
+#endif  // USE_KOKKOS
+
 /// Node holding the largest |p| of the field, and that value.
 struct ArgMaxAbs
 {
   double v = -1.0;
   int i = -1;
 };
+
+#ifdef USE_KOKKOS
 
 struct ArgMaxReducer
 {

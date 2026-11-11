@@ -27,6 +27,9 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   metrics_csv_ = opt.metrics_csv;
   run_label_ = opt.run_label;
   is_statistics_ = opt.stats;
+  stats_interval_ = opt.stats_interval > 0 ? opt.stats_interval
+                                           : opt.snap_interval;
+  if (stats_interval_ <= 0) stats_interval_ = 10;
   opt_implem_ = opt.implem;
   opt_method_ = opt.method;
   opt_mesh_ = opt.mesh;
@@ -180,53 +183,56 @@ void SEMproxy::run()
                       // time is not charged to the next output
 #endif
 
-    if (is_statistics_ && indexTimeSample % snap_time_interval_ == 0) {
+    if (is_statistics_ && indexTimeSample % stats_interval_ == 0) {
       const auto statisticsStart = std::chrono::steady_clock::now();
       const float median_step = 0.5f;
-      #ifdef USE_KOKKOS   
-        Kokkos::parallel_for(m_mesh->getNumberOfNodes(), KOKKOS_LAMBDA (const int i) {
-          float current = pnGlobal(i, i1);
-          if (current > pnMaxs(i, 0)) {
-            pnMaxs(i, 0) = current;
+      // The first accumulated field initialises max and min (the views start
+      // at 0, which would clip every node to max >= 0 and min <= 0).
+      const bool first = (statistics_samples_ == 0);
+      statistics_samples_++;
+      const int nbStatNodes = m_mesh->getNumberOfNodes();
+      #ifdef USE_KOKKOS
+        // Local (shallow) copies of the views: a KOKKOS_LAMBDA must not
+        // capture `this`, or it dereferences host members on the device.
+        const auto pn = pnGlobal;
+        const auto maxs = pnMaxs;
+        const auto mins = pnMins;
+        const auto means = pnMeans;
+        const auto medians = pnMedians;
+        const int col = i1;
+        Kokkos::parallel_for("pressure_statistics", nbStatNodes,
+                             KOKKOS_LAMBDA (const int i) {
+          const float current = pn(i, col);
+          if (first || current > maxs(i, 0)) {
+            maxs(i, 0) = current;
           }
-          if (current < pnMins(i, 0)) {
-            pnMins(i, 0) = current;
+          if (first || current < mins(i, 0)) {
+            mins(i, 0) = current;
           }
-          pnMeans(i, 0) += current;
-          if (indexTimeSample == num_sample_ - 1) {
-            pnMeans(i, 0) /= num_sample_;
-          }
-          if (current > pnMedians(i, 0)) {
-            pnMedians(i, 0) += median_step;
-          } else if (current < pnMedians(i, 0)) {
-              pnMedians(i, 0) -= median_step;
+          means(i, 0) += current;  // divided by the sample count when saved
+          if (current > medians(i, 0)) {
+            medians(i, 0) += median_step;
+          } else if (current < medians(i, 0)) {
+            medians(i, 0) -= median_step;
           }
         });
-
-      #else 
-
-        float current;
-        for (int i = 0; i < m_mesh->getNumberOfNodes(); i++) {
-          current = pnGlobal(i, i1);
-          if (current > pnMaxs(i, 0)) {
+        Kokkos::fence();
+      #else
+        for (int i = 0; i < nbStatNodes; i++) {
+          const float current = pnGlobal(i, i1);
+          if (first || current > pnMaxs(i, 0)) {
             pnMaxs(i, 0) = current;
           }
-          if (current < pnMins(i, 0)) {
+          if (first || current < pnMins(i, 0)) {
             pnMins(i, 0) = current;
           }
-          pnMeans(i, 0) += current;
-          if (indexTimeSample == num_sample_ - 1) {
-            pnMeans(i, 0) /= num_sample_;
-          }
+          pnMeans(i, 0) += current;  // divided by the sample count when saved
           if (current > pnMedians(i, 0)) {
             pnMedians(i, 0) += median_step;
           } else if (current < pnMedians(i, 0)) {
-              pnMedians(i, 0) -= median_step;
+            pnMedians(i, 0) -= median_step;
           }
         }
-      #endif 
-      #ifdef USE_KOKKOS
-        Kokkos::fence();
       #endif
       statistics_compute_seconds_ += std::chrono::duration<double>(
           std::chrono::steady_clock::now() - statisticsStart).count();
@@ -412,6 +418,7 @@ void SEMproxy::run()
       in_situ_b = static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 4 * sizeof(float);
   }
   cout << "---- In Situ Bytes : " << in_situ_b << endl;
+  cout << "---- In Situ Statistics Samples : " << statistics_samples_ << endl;
   
   // Volume théorique d'une slice 2D pour l'analyse (Etape 3 du TP)
   unsigned long long nodes_2d = (nb_elements_[0] * m_mesh->getOrder() + 1) * 
@@ -773,12 +780,37 @@ void SEMproxy::writeMetrics()
   m.addInt("total_bytes", static_cast<long long>(totalBytes));
   m.addNum("snapshot_MBps", tSnap > 0 ? snap_bytes_ / mega / tSnap : 0.0);
   m.addNum("io_MBps", tIo > 0 ? (snap_bytes_ + sismoBytes) / mega / tIo : 0.0);
-  if (wave_speed > 0.0f) {
-      m.addNum("wave_speed_m_s", wave_speed);
-  }
+  // always present (-1 = not measured): a column that appears only in some runs
+  // makes RunMetrics::appendCsv refuse the row of the others
+  m.addNum("wave_speed_m_s", wave_speed);
+
+  // pressure statistics (--stats): max, min, mean, median, updated in situ
+  const unsigned long long statsBytes =
+      is_statistics_ ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) *
+                           4 * sizeof(float)
+                     : 0ULL;
+  const unsigned long long nodes2d =
+      static_cast<unsigned long long>(nb_elements_[0] * m_mesh->getOrder() + 1) *
+      static_cast<unsigned long long>(nb_elements_[1] * m_mesh->getOrder() + 1);
+  m.addInt("stats", is_statistics_ ? 1 : 0);
+  m.addInt("stats_interval", is_statistics_ ? stats_interval_ : 0);
+  m.addInt("stats_samples", statistics_samples_);
+  m.addNum("t_stats_compute_s", statistics_compute_seconds_);
+  m.addNum("t_stats_copy_s", statistics_host_copy_seconds_);
+  m.addNum("t_stats_write_s", statistics_write_seconds_);
+  m.addInt("stats_bytes", static_cast<long long>(statsBytes));
+  m.addNum("t_snapshots_copy_s", snap_host_copy_seconds_);
+  // what a 2D slice per snapshot would have cost (no slice output yet)
+  m.addInt("slice_bytes_theoretical",
+           static_cast<long long>(snap_count_ * nodes2d * sizeof(float)));
 
   // in-situ analyses
   m.addInt("insitu_stats", insitu_stats_on_ ? 1 : 0);
+  m.addInt("insitu_velocity", insitu_velocity_on_ ? 1 : 0);
+  m.addInt("insitu_sismo_svd", insitu_svd_on_ ? 1 : 0);
+  m.addInt("insitu_maps", insitu_maps_on_ ? 1 : 0);
+  m.addInt("insitu_kmeans", insitu_kmeans_k_);
+  m.addInt("insitu_var_compare", insitu_var_on_ ? 1 : 0);
   m.addStr("insitu_where", insitu_stats_on_ ? (insitu_on_gpu_ ? "gpu" : "host") : "");
   m.addInt("insitu_pod_rank", insitu_pod_rank_);
   m.addInt("insitu_interval", insitu_field_on_ ? insitu_interval_ : 0);
@@ -1377,7 +1409,8 @@ void SEMproxy::saveMeanField()
   const auto copyStart = std::chrono::steady_clock::now();
   for (int n = 0; n < nbNodes; n++) 
   {
-    max_buffer[n] = pnMeans(n, 0);
+    max_buffer[n] = pnMeans(n, 0) /
+                    static_cast<float>(std::max(1, statistics_samples_));
   }
   statistics_host_copy_seconds_ += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - copyStart).count();

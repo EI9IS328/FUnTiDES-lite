@@ -143,6 +143,8 @@ class SEMproxy
   double statistics_compute_seconds_ = 0.0;
   double statistics_host_copy_seconds_ = 0.0;
   double statistics_write_seconds_ = 0.0;
+  int stats_interval_ = 10;       // iterations between two --stats updates
+  int statistics_samples_ = 0;    // number of fields accumulated in --stats
 
   // in-situ analyses (see insitu_analysis.h)
   void initInsitu(const SemProxyOptions& opt);

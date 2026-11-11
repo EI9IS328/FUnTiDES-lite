@@ -37,6 +37,8 @@ class SemProxyOptions
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
   bool stats = false;
+  int stats_interval = 0;                       // iterations between two updates of
+                                                // the --stats fields (0 = --snap-interval)
 
   // in-situ analyses (computed during the run, no file is read)
   bool insitu_stats = false;        // Welford statistics of pnGlobal + sismos
@@ -63,6 +65,8 @@ class SemProxyOptions
   {
     if ((snapshots || stats) && snap_interval <= 0)
       throw std::runtime_error("snap-interval must be > 0");
+    if (stats_interval < 0)
+      throw std::runtime_error("stats-interval must be >= 0");
     if (insitu_where != "gpu" && insitu_where != "host")
       throw std::runtime_error("insitu-where must be gpu or host");
     if (insitu_kmeans != 0 && (insitu_kmeans < 2 || insitu_kmeans > 8))
@@ -123,6 +127,10 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.snap_folder))(
         "stats", "Calculate and save pressure field statistics",
         cxxopts::value<bool>(o.stats))(
+        "stats-interval",
+        "Iterations between two updates of the --stats fields "
+        "(0 = same as --snap-interval; 1 = every time step)",
+        cxxopts::value<int>(o.stats_interval))(
         "sismos", "Save the sismograms at the end of the simulation",
         cxxopts::value<bool>(o.sismos))(
         "receivers-file",
