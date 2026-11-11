@@ -29,6 +29,8 @@ class SemProxyOptions
 
   // sismograms (pressure at a list of receivers, saved at the end)
   bool sismos = false;                    // enable sismogram saving
+  bool sismos_save = true;                // false: keep the sismograms in memory
+                                          // (in-situ analyses only), no file
   std::string receivers_file = "";         // text file: one "x y z" per line
   std::string sismo_folder = "sismos";   // output folder
 
@@ -37,6 +39,13 @@ class SemProxyOptions
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
   bool stats = false;
+  // slices: one plane of nodes of the pressure field, saved at regular
+  // intervals (a 2D output instead of the whole 3D snapshot)
+  bool slice = false;
+  std::string slice_axis = "z";   // x|y|z: normal of the plane
+  float slice_coord = -1.f;        // position on that axis (< 0: middle of the domain)
+  int slice_interval = 0;          // 0 = --snap-interval
+  std::string slice_folder = "slices";
   int stats_interval = 0;                       // iterations between two updates of
                                                 // the --stats fields (0 = --snap-interval)
 
@@ -67,6 +76,18 @@ class SemProxyOptions
       throw std::runtime_error("snap-interval must be > 0");
     if (stats_interval < 0)
       throw std::runtime_error("stats-interval must be >= 0");
+    if (slice)
+    {
+      if (slice_axis != "x" && slice_axis != "y" && slice_axis != "z")
+        throw std::runtime_error("slice-axis must be x, y or z");
+      if (slice_interval < 0)
+        throw std::runtime_error("slice-interval must be >= 0");
+      if (slice_interval == 0 && snap_interval <= 0)
+        throw std::runtime_error("slice-interval or snap-interval must be > 0");
+      const float len = slice_axis == "x" ? lx : (slice_axis == "y" ? ly : lz);
+      if (slice_coord > len)
+        throw std::runtime_error("slice-coord is outside the domain");
+    }
     if (insitu_where != "gpu" && insitu_where != "host")
       throw std::runtime_error("insitu-where must be gpu or host");
     if (insitu_kmeans != 0 && (insitu_kmeans < 2 || insitu_kmeans > 8))
@@ -131,12 +152,31 @@ class SemProxyOptions
         "Iterations between two updates of the --stats fields "
         "(0 = same as --snap-interval; 1 = every time step)",
         cxxopts::value<int>(o.stats_interval))(
+        "slice",
+        "Save one plane (slice) of the pressure field every "
+        "--slice-interval iterations, extracted on the device",
+        cxxopts::value<bool>(o.slice))(
+        "slice-axis", "Normal axis of the slice: x|y|z (default z)",
+        cxxopts::value<std::string>(o.slice_axis))(
+        "slice-coord",
+        "Position of the slice on its axis, in m. The nearest plane of "
+        "nodes is used (default: middle of the domain)",
+        cxxopts::value<float>(o.slice_coord))(
+        "slice-interval",
+        "Iterations between two slices (0 = same as --snap-interval)",
+        cxxopts::value<int>(o.slice_interval))(
+        "slice-folder", "Output folder of the slices (default = slices)",
+        cxxopts::value<std::string>(o.slice_folder))(
         "sismos", "Save the sismograms at the end of the simulation",
         cxxopts::value<bool>(o.sismos))(
         "receivers-file",
         "Text file with one receiver per line: x y z (implies --sismos). "
         "Without it, the single receiver --rcvx/--rcvy/--rcvz is used",
         cxxopts::value<std::string>(o.receivers_file))(
+        "sismos-save",
+        "Write the sismograms to disk (default true). --sismos-save=false "
+        "keeps them in memory: the in-situ analyses still see them",
+        cxxopts::value<bool>(o.sismos_save))(
         "sismo-folder", "Output folder of the sismograms (default = sismos)",
         cxxopts::value<std::string>(o.sismo_folder))(
         "insitu-stats",

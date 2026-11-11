@@ -136,6 +136,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   initFiniteElem();
 
   initSnapshots(opt);
+  initSlices(opt);
   initInsitu(opt);
 
   std::cout << "Number of node is " << m_mesh->getNumberOfNodes() << std::endl;
@@ -255,6 +256,11 @@ void SEMproxy::run()
     if (is_snapshots_ && indexTimeSample % snap_time_interval_ == 0)
     {
       saveSnapshot(indexTimeSample);
+    }
+
+    if (is_slices_ && indexTimeSample % slice_interval_ == 0)
+    {
+      saveSlice(indexTimeSample);
     }
 
     // In-situ analyses of the newest field (column i1), no file involved.
@@ -392,6 +398,14 @@ void SEMproxy::run()
     cout << "---- Sismograms         : " << rcv_coords_.size()
          << " receivers, " << rcv_coords_.size() * num_sample_ * sizeof(float)
          << " bytes, " << sismo_write_seconds_ << " seconds." << endl;
+  }
+  if (is_slices_)
+  {
+    cout << "---- Slices              : " << slice_count_ << " files, "
+         << slice_bytes_ << " bytes (" << slice_nodes_ << " nodes each), "
+         << slice_extract_seconds_ << " s extract, "
+         << slice_host_copy_seconds_ << " s copy, " << slice_write_seconds_
+         << " s write." << endl;
   }
   if (is_snapshots_)
   {
@@ -594,7 +608,7 @@ void SEMproxy::init_source()
 // a comment, commas allowed), or the single receiver --rcvx/--rcvy/--rcvz.
 void SEMproxy::loadReceivers(const SemProxyOptions& opt)
 {
-  is_sismos_ = opt.sismos || !opt.receivers_file.empty();
+  is_sismos_ = (opt.sismos || !opt.receivers_file.empty()) && opt.sismos_save;
   sismo_folder_ = opt.sismo_folder;
   rcv_coords_.clear();
 
@@ -711,6 +725,8 @@ void SEMproxy::writeMetrics()
   const double tSnap = snap_write_seconds_;
   const double tSismo = is_sismos_ ? sismo_write_seconds_ : 0.0;
   const double tIo = tSnap + tSismo;
+  const double tSlice = slice_extract_seconds_ + slice_host_copy_seconds_ +
+                        slice_write_seconds_;
   const unsigned long long nodesBytes =
       is_snapshots_
           ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 3 *
@@ -720,7 +736,8 @@ void SEMproxy::writeMetrics()
       is_sismos_ ? static_cast<unsigned long long>(rcv_coords_.size()) *
                        num_sample_ * sizeof(float)
                  : 0ULL;
-  const unsigned long long totalBytes = snap_bytes_ + nodesBytes + sismoBytes;
+  const unsigned long long totalBytes =
+      snap_bytes_ + nodesBytes + sismoBytes + slice_bytes_;
 
   RunMetrics m;
 
@@ -769,7 +786,8 @@ void SEMproxy::writeMetrics()
   m.addNum("t_receivers_s", t_receivers_s_);
   m.addNum("t_io_s", tIo);
   m.addNum("t_other_s",
-           t_run_s_ - t_compute_s_ - tIo - t_receivers_s_);  // stdout, swap...
+           t_run_s_ - t_compute_s_ - tIo - t_receivers_s_ -
+               tSlice);  // stdout, swap...
   m.addNum("io_fraction", t_run_s_ > 0 ? tIo / t_run_s_ : 0.0);
 
   // data written
@@ -800,6 +818,18 @@ void SEMproxy::writeMetrics()
   m.addNum("t_stats_write_s", statistics_write_seconds_);
   m.addInt("stats_bytes", static_cast<long long>(statsBytes));
   m.addNum("t_snapshots_copy_s", snap_host_copy_seconds_);
+  // slices (--slice)
+  m.addInt("slices", is_slices_ ? 1 : 0);
+  m.addInt("slice_interval", is_slices_ ? slice_interval_ : 0);
+  m.addStr("slice_axis", is_slices_ ? std::string(1, "xyz"[slice_axis_]) : "");
+  m.addNum("slice_coord_m", is_slices_ ? slice_coord_actual_ : 0.0);
+  m.addInt("slice_nodes", slice_nodes_);
+  m.addInt("slice_files", slice_count_);
+  m.addInt("slice_bytes", static_cast<long long>(slice_bytes_));
+  m.addNum("t_slices_extract_s", slice_extract_seconds_);
+  m.addNum("t_slices_copy_s", slice_host_copy_seconds_);
+  m.addNum("t_slices_write_s", slice_write_seconds_);
+  m.addNum("t_slices_s", tSlice);
   // what a 2D slice per snapshot would have cost (no slice output yet)
   m.addInt("slice_bytes_theoretical",
            static_cast<long long>(snap_count_ * nodes2d * sizeof(float)));
@@ -1163,14 +1193,15 @@ void SEMproxy::finishInsitu()
     f << "{\n";
     double a, b, se, r2;
     f << "  \"snapshots\": ";
-    if (insitu_ols_snap_.fit(a, b, se, r2))
+    if (insitu_ols_snap_.fit(a, b, se, r2) && std::isfinite(b) && std::isfinite(se))
       f << "{\"c_estimated\": " << b << ", \"c_stderr\": " << se << ", \"r2\": " << r2
         << ", \"n_snapshots_used\": " << insitu_ols_snap_.n << ", \"free_radius_m\": " << insitu_r_free_
         << ", \"fit_intercept\": " << a << "}";
     else
       f << "null";
     f << ",\n  \"sismos\": ";
-    if (!rcv_coords_.empty() && is_sismos_)
+    // the sismograms are in memory (pnAtReceiver), saved or not
+    if (rcv_coords_.size() >= 3)
     {
       insitu::Ols ols;
       std::vector<float> row(num_sample_);
@@ -1186,7 +1217,8 @@ void SEMproxy::finishInsitu()
         for (int t = 0; t < num_sample_; t++) row[t] = pnAtReceiver(r, t);
         ols.add(std::sqrt(d2), insitu::pickArrival(row, static_cast<double>(dt_)));
       }
-      if (ols.fit(a, b, se, r2))
+      // a flat fit (b == 0, e.g. a null field) gives inf/nan: not valid JSON
+      if (ols.fit(a, b, se, r2) && b != 0.0 && std::isfinite(se))
       {
         const double cc = 1.0 / b;
         f << "{\"c_estimated\": " << cc << ", \"c_stderr\": " << se * cc * cc
@@ -1460,4 +1492,154 @@ void SEMproxy::saveMedianField()
 
   std::cout << "---- Median Field           : 1 file, " 
             << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
+}
+
+// Select the plane of nodes {axis = coord} and write its description.
+// The plane is snapped to the nearest plane of existing nodes (the Gauss-
+// Lobatto-Legendre nodes are not equally spaced, an arbitrary plane would
+// cut the elements between nodes): no interpolation, the values are the
+// exact nodal values, identical to the ones of a full snapshot. Coordinates
+// are rounded to 1e-3 m to group the nodes of a plane, as analysis/adhoc_io.py
+// (Plane) does, so that both pick the same nodes.
+void SEMproxy::initSlices(const SemProxyOptions& opt)
+{
+  is_slices_ = opt.slice;
+  if (!is_slices_) return;
+
+  slice_folder_ = opt.slice_folder;
+  slice_interval_ =
+      opt.slice_interval > 0 ? opt.slice_interval : opt.snap_interval;
+  if (slice_interval_ <= 0) slice_interval_ = 10;
+  slice_axis_ = opt.slice_axis == "x" ? 0 : (opt.slice_axis == "y" ? 1 : 2);
+  const double requested = opt.slice_coord >= 0.f
+                               ? static_cast<double>(opt.slice_coord)
+                               : 0.5 * domain_size_[slice_axis_];
+
+  const int nbNodes = m_mesh->getNumberOfNodes();
+  auto rounded = [&](int n) {
+    return std::round(static_cast<double>(m_mesh->nodeCoord(n, slice_axis_)) *
+                      1000.0) /
+           1000.0;
+  };
+
+  double best = 0.0, bestDist = 1e300;
+  for (int n = 0; n < nbNodes; n++)
+  {
+    const double c = rounded(n);
+    const double d = std::fabs(c - requested);
+    if (d < bestDist || (d == bestDist && c < best))
+    {
+      bestDist = d;
+      best = c;
+    }
+  }
+  slice_coord_actual_ = static_cast<float>(best);
+
+  std::vector<int> idx;
+  for (int n = 0; n < nbNodes; n++)
+    if (rounded(n) == best) idx.push_back(n);
+  slice_nodes_ = static_cast<int>(idx.size());
+
+  slice_idx_ = allocateVector<vectorInt>(slice_nodes_, "slice_idx");
+  slice_buf_ = allocateArray2D<arrayReal>(slice_nodes_, 1, "slice_buf");
+  slice_host_.resize(slice_nodes_);
+  for (int k = 0; k < slice_nodes_; k++) slice_idx_(k) = idx[k];
+
+  namespace fs = std::filesystem;
+  fs::create_directories(slice_folder_);
+
+  {  // node indices (into a full snapshot) and coordinates of the plane
+    std::ofstream f(slice_folder_ + "/slice_indices.bin", std::ios::binary);
+    if (!f) throw std::runtime_error("Cannot write slice_indices.bin");
+    f.write(reinterpret_cast<const char*>(idx.data()),
+            idx.size() * sizeof(int));
+  }
+  {
+    std::vector<float> coords(static_cast<size_t>(slice_nodes_) * 3);
+    for (int k = 0; k < slice_nodes_; k++)
+      for (int d = 0; d < 3; d++)
+        coords[static_cast<size_t>(k) * 3 + d] = m_mesh->nodeCoord(idx[k], d);
+    std::ofstream f(slice_folder_ + "/slice_coords.bin", std::ios::binary);
+    if (!f) throw std::runtime_error("Cannot write slice_coords.bin");
+    f.write(reinterpret_cast<const char*>(coords.data()),
+            coords.size() * sizeof(float));
+  }
+  {
+    std::ofstream f(slice_folder_ + "/slice_meta.json");
+    if (!f) throw std::runtime_error("Cannot write slice_meta.json");
+    f << "{\n"
+      << "  \"dtype\": \"float32\",\n"
+      << "  \"axis\": \"" << "xyz"[slice_axis_] << "\",\n"
+      << "  \"coord_requested\": " << requested << ",\n"
+      << "  \"coord_actual\": " << slice_coord_actual_ << ",\n"
+      << "  \"slice_nodes\": " << slice_nodes_ << ",\n"
+      << "  \"snapshot_nodes\": " << nbNodes << ",\n"
+      << "  \"indices_file\": \"slice_indices.bin\",\n"
+      << "  \"coords_file\": \"slice_coords.bin\",\n"
+      << "  \"slice_pattern\": \"slice_<iteration:05d>.bin\",\n"
+      << "  \"slice_interval\": " << slice_interval_ << ",\n"
+      << "  \"dt\": " << dt_ << ",\n"
+      << "  \"num_iterations\": " << num_sample_ << ",\n"
+      << "  \"order\": " << m_mesh->getOrder() << ",\n"
+      << "  \"ex\": " << nb_elements_[0] << ", \"ey\": " << nb_elements_[1]
+      << ", \"ez\": " << nb_elements_[2] << ",\n"
+      << "  \"lx\": " << domain_size_[0] << ", \"ly\": " << domain_size_[1]
+      << ", \"lz\": " << domain_size_[2] << "\n"
+      << "}\n";
+  }
+
+  std::cout << "Slices enabled: plane " << "xyz"[slice_axis_] << " = "
+            << slice_coord_actual_ << " m (requested " << requested << " m), "
+            << slice_nodes_ << " nodes, every " << slice_interval_
+            << " iterations in folder '" << slice_folder_ << "'" << std::endl;
+}
+
+// Save the plane of the newest pressure field (column i1 of pnGlobal). Only
+// the nodes of the plane are gathered on the device and sent to the host,
+// instead of the whole field: nodes^(2/3) values instead of nodes. Like
+// saveSnapshot, this must be called before swap(i1, i2) in run().
+void SEMproxy::saveSlice(int indexTimeSample)
+{
+  using clock = std::chrono::steady_clock;
+  const auto extractStart = clock::now();
+#ifdef USE_KOKKOS
+  {
+    // local copies: the lambda must not capture `this`
+    const auto idx = slice_idx_;
+    const auto buf = slice_buf_;
+    const auto pn = pnGlobal;
+    const int col = i1;
+    Kokkos::parallel_for("slice_gather", slice_nodes_,
+                         KOKKOS_LAMBDA(const int k) {
+                           buf(k, 0) = pn(idx(k), col);
+                         });
+    Kokkos::fence();
+  }
+#else
+  for (int k = 0; k < slice_nodes_; k++)
+    slice_buf_(k, 0) = pnGlobal(slice_idx_(k), i1);
+#endif
+  slice_extract_seconds_ +=
+      std::chrono::duration<double>(clock::now() - extractStart).count();
+
+  const auto copyStart = clock::now();
+  for (int k = 0; k < slice_nodes_; k++) slice_host_[k] = slice_buf_(k, 0);
+  slice_host_copy_seconds_ +=
+      std::chrono::duration<double>(clock::now() - copyStart).count();
+
+  std::ostringstream filename;
+  filename << slice_folder_ << "/slice_" << std::setfill('0') << std::setw(5)
+           << indexTimeSample << ".bin";
+
+  const auto writeStart = clock::now();
+  std::ofstream f(filename.str(), std::ios::binary);
+  if (!f) throw std::runtime_error("Cannot write " + filename.str());
+  f.write(reinterpret_cast<const char*>(slice_host_.data()),
+          slice_host_.size() * sizeof(float));
+  f.close();
+  slice_write_seconds_ +=
+      std::chrono::duration<double>(clock::now() - writeStart).count();
+
+  slice_count_++;
+  slice_bytes_ += slice_host_.size() * sizeof(float);
 }

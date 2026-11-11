@@ -6,7 +6,7 @@ from pathlib import Path
 from time import perf_counter
 
 
-def statistics_pressure(snapshot_files, show_plot=True):
+def statistics_pressure(snapshot_files, show_plot=True, metrics_file=None):
     metadata_file = snapshot_files[0].parent / "snapshots_meta.json"
     with metadata_file.open() as file:
         num_nodes = json.load(file)["snapshot_shape"][0]
@@ -63,16 +63,32 @@ def statistics_pressure(snapshot_files, show_plot=True):
     print(f"Ad-hoc Statistics Write Time: {statistics_write_seconds:.6f} seconds")
     print(f"Ad-hoc Plot Time: {plot_seconds:.6f} seconds")
 
+    if metrics_file:
+        # same vocabulary as the other ad-hoc scripts (adhoc_io.Probe.save)
+        with open(metrics_file, "w") as f:
+            json.dump({
+                "script": "descriptive_statistics",
+                "read_s": snapshot_read_seconds,
+                "compute_s": analysis_seconds,
+                "write_s": statistics_write_seconds,
+                "plot_s": plot_seconds,
+                "bytes_read": int(pressure_snapshots.nbytes),
+                "files_read": len(snapshot_files),
+            }, f, indent=2)
+
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--snapshot-dir", type=Path, default=Path("../snapshots"))
     parser.add_argument("--no-show", action="store_true")
+    parser.add_argument("--metrics-file", type=Path, default=None,
+                        help="write the timings as JSON (read_s, compute_s, write_s, plot_s)")
     args = parser.parse_args()
 
     snapshot_dir = args.snapshot_dir
     snapshot_files = sorted(snapshot_dir.glob("snapshot_*.bin"))
     if not snapshot_files:
         raise FileNotFoundError(f"No snapshots found in {snapshot_dir}")
-    statistics_pressure(snapshot_files, show_plot=not args.no_show)
+    statistics_pressure(snapshot_files, show_plot=not args.no_show,
+                        metrics_file=args.metrics_file)

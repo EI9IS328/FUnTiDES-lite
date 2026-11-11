@@ -86,7 +86,20 @@ class SEMproxy
    */
   void saveSnapshot(int indexTimeSample);
 
+  /**
+   * @brief Save the slice (plane of nodes chosen by --slice-axis/--slice-coord)
+   * of the newest pressure field in <slice_folder>/slice_<iteration>.bin.
+   * Public on purpose: it contains a KOKKOS_LAMBDA, and nvcc refuses extended
+   * lambdas in private or protected member functions.
+   * Must be called before swap(i1, i2) in run().
+   * @param indexTimeSample iteration index, used in the file name
+   */
+  void saveSlice(int indexTimeSample);
+
  private:
+  // select the plane of nodes of --slice and write its description
+  void initSlices(const SemProxyOptions& opt);
+
   // write nodes.bin (node coordinates) and snapshots_meta.json
   void initSnapshots(const SemProxyOptions& opt);
 
@@ -145,6 +158,22 @@ class SEMproxy
   double statistics_write_seconds_ = 0.0;
   int stats_interval_ = 10;       // iterations between two --stats updates
   int statistics_samples_ = 0;    // number of fields accumulated in --stats
+
+  // slices
+  bool is_slices_ = false;
+  int slice_interval_ = 10;
+  int slice_axis_ = 2;               // 0 = x, 1 = y, 2 = z
+  float slice_coord_actual_ = 0.f;   // plane of nodes really used
+  std::string slice_folder_ = "slices";
+  int slice_nodes_ = 0;              // nodes in the plane
+  vectorInt slice_idx_;              // their global indices
+  arrayReal slice_buf_;              // gathered values (slice_nodes_ x 1)
+  std::vector<float> slice_host_;
+  int slice_count_ = 0;
+  unsigned long long slice_bytes_ = 0;
+  double slice_extract_seconds_ = 0.0;   // gather on the device
+  double slice_host_copy_seconds_ = 0.0; // device -> host
+  double slice_write_seconds_ = 0.0;     // file
 
   // in-situ analyses (see insitu_analysis.h)
   void initInsitu(const SemProxyOptions& opt);
