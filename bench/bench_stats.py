@@ -1,38 +1,5 @@
 #!/usr/bin/env python3
-"""Pilote unique des benchmarks du TP2 : sorties brutes, slices, ad-hoc contre in-situ.
 
-Remplace l'ancien bench_stats.py (modes no_stats/in_situ/ad-hoc/both, mesures par regex
-sur la sortie standard, une seule répétition) et la boucle de bench.sh. Un seul pipeline :
-
-  1. une TABLE DE CAS (build_cases) : maillage, snapshots, slices, récepteurs, analyses
-     in-situ, analyses ad-hoc, comparaisons de précision ;
-  2. pour chaque cas et chaque répétition : le programme est lancé avec --metrics-file
-     (JSON écrit par le C++, source unique des temps et volumes), puis `sync` est chronométré,
-     puis les analyses ad-hoc (scripts Python) et les comparaisons de précision ;
-  3. tout est FUSIONNÉ dans un seul JSON par run (<scénario>__<config>__r<k>.json) :
-     clés du C++, plus sync_s, t_adhoc_*_s, adhoc_<analyse>_*, err_* ;
-  4. all.csv : l'union de tous les runs. bench_report.py lit les JSON et fait le rapport.
-
-Mêmes définitions des temps pour tous les scénarios :
-  t_run_s     boucle en temps du programme (calcul + sorties + analyses in-situ)
-  sync_s      vidage du cache vers le disque après le run
-  t_adhoc_*   analyses ad-hoc (lecture, calcul, tracé mesurés dans le script ; wall = durée
-              totale du processus Python, imports compris)
-  t_eff       t_run + sync + t_adhoc_wall = coût de TOUT le workflow
-
-Scénarios (--scenarios, défaut : tous)
-  mode interval rcv mesh dest      coût des sorties brutes (snapshots, sismos), selon le type,
-                                   la fréquence, le nombre de récepteurs, la taille, le disque
-  slices                           étape 3 : slice écrite en cours de run contre snapshot complet
-  wf_stats wf_moments wf_ml wf_var étape 4, snapshots : même analyse en ad-hoc et en in-situ
-  wf_sismo                         étape 4, sismogrammes (conclusion séparée)
-  precision                        étape 4 : écart in-situ (chaque pas) / ad-hoc selon l'intervalle
-
-Exemples
-  python3 bench/bench_stats.py --list
-  python3 bench/bench_stats.py --bin build/bin/semproxy --out bench_results/essai --quick --where host
-  python3 bench/bench_stats.py --scenarios wf_stats slices --reps 3 --only 'M_'
-"""
 import argparse
 import csv
 import json
@@ -51,28 +18,25 @@ PY = sys.executable
 ANALYSIS = ROOT / "analysis"
 
 
-# =============================================================================
-# 1. Table des cas
-# =============================================================================
+
 @dataclass(frozen=True)
 class Case:
     scen: str
     cfg: str
     mesh: tuple
-    snap: int = 0              # snapshots tous les `snap` pas (0 : aucun)
-    nrcv: int = 0              # récepteurs (0 : le récepteur unique par défaut, non sauvé)
-    dest: str = "local"        # local | shared : où écrire les sorties
-    slice: int = 0             # slices tous les `slice` pas (0 : aucune)
-    stats: int = -1            # --stats : intervalle (-1 : off ; 0 : celui des snapshots)
-    insitu: tuple = ()         # istats istats-host vel svd maps kmK podR var
-    k: int = 0                 # intervalle des analyses in-situ (0 : celui des snapshots)
-    adhoc: tuple = ()          # desc hist ml var sismo slice-full slice-only slice-check
-    compare: tuple = ()        # stats insitu : mesure de précision après le run
-    sismos_save: bool = True   # False : sismos gardés en mémoire (analyses in-situ seules)
+    snap: int = 0             
+    nrcv: int = 0              
+    dest: str = "local"        
+    slice: int = 0             
+    stats: int = -1           
+    insitu: tuple = ()         
+    k: int = 0                
+    adhoc: tuple = ()          
+    compare: tuple = ()        
+    sismos_save: bool = True   
 
 
 class Ctx:
-    """Paramètres qui fixent la taille du benchmark (--quick : tailles de test)."""
 
     def __init__(self, a):
         q = a.quick
@@ -82,10 +46,10 @@ class Ctx:
             n = {kv.split("=")[0]: int(kv.split("=")[1]) for kv in a.sizes.split(",")}
         self.sizes = {name: (v, v, v) for name, v in n.items()}
         self.ref = (10, 10, 10) if q else (100, 50, 50)
-        self.K = 10 if q else 50                    # intervalle de référence
+        self.K = 10 if q else 50                    
         self.intervals = [5, 10, 20] if q else [10, 25, 50, 100, 250, 500]
         self.rcvs = [1, 5, 12] if q else [1, 10, 100, 1000]
-        self.R = 3 if q else 10                     # récepteurs du scénario « mode »
+        self.R = 3 if q else 10                     
         self.wf_rcvs = [4, 12] if q else [10, 100, 1000]
         self.prec_intervals = [5, 10, 20, 40] if q else [10, 25, 50, 100, 250]
         self.shared_k = 10
@@ -96,7 +60,6 @@ def build_cases(c):
     ref, K = c.ref, c.K
     mid = c.sizes[sorted(c.sizes, key=lambda s: c.sizes[s])[len(c.sizes) // 2]]
 
-    # --- sorties brutes (ex-bench.sh) ------------------------------------------------
     out += [Case("mode", "none", ref),
             Case("mode", f"snap{K}", ref, snap=K),
             Case("mode", f"sismo{c.R}", ref, nrcv=c.R),
@@ -108,36 +71,29 @@ def build_cases(c):
     out += [Case("dest", "local", ref, snap=c.shared_k),
             Case("dest", "shared", ref, snap=c.shared_k, dest="shared")]
 
-    # --- étape 3 : slices --------------------------------------------------------------
     for name, mesh in c.sizes.items():
         out += [Case("slices", f"{name}_full", mesh, snap=K, adhoc=("slice-full",)),
                 Case("slices", f"{name}_slice", mesh, slice=K, adhoc=("slice-only",)),
                 Case("slices", f"{name}_both", mesh, snap=K, slice=K, adhoc=("slice-check",))]
 
-    # --- étape 4, snapshots : même analyse en ad-hoc et en in-situ ------------------------
     for name, mesh in c.sizes.items():
-        # max, min, moyenne, médiane par nœud (--stats  /  visu/descriptive_statistics.py)
         out += [Case("wf_stats", f"{name}_adhoc", mesh, snap=K, adhoc=("desc",)),
                 Case("wf_stats", f"{name}_insitu_k{K}", mesh, stats=K),
                 Case("wf_stats", f"{name}_insitu_k1", mesh, stats=1),
                 Case("wf_stats", f"{name}_both_k{K}", mesh, snap=K, stats=K, adhoc=("desc",), compare=("stats",)),
                 Case("wf_stats", f"{name}_both_k1", mesh, snap=K, stats=1, adhoc=("desc",), compare=("stats",))]
-        # moments, histogrammes en flux (--insitu-stats  /  adhoc_histograms.py)
         out += [Case("wf_moments", f"{name}_adhoc", mesh, snap=K, adhoc=("hist",)),
                 Case("wf_moments", f"{name}_insitu", mesh, insitu=("istats",), k=K),
                 Case("wf_moments", f"{name}_both", mesh, snap=K, insitu=("istats",), k=K,
                      adhoc=("hist",), compare=("insitu",))]
-        # POD, vitesse, cartes, k-means (--insitu-pod-rank ... / adhoc_ml.py)
         ml = ("pod8", "vel", "maps", "km3")
         out += [Case("wf_ml", f"{name}_adhoc", mesh, snap=K, adhoc=("ml",)),
                 Case("wf_ml", f"{name}_insitu", mesh, insitu=ml, k=K),
                 Case("wf_ml", f"{name}_both", mesh, snap=K, insitu=ml, k=K, adhoc=("ml",),
                      compare=("insitu",))]
-        # variance : trois algorithmes (--insitu-var-compare / adhoc_variance.py)
         out += [Case("wf_var", f"{name}_adhoc", mesh, snap=K, adhoc=("var",)),
                 Case("wf_var", f"{name}_insitu", mesh, insitu=("var",), k=K)]
 
-    # --- étape 4, sismogrammes : conclusion séparée ------------------------------------------
     for n in c.wf_rcvs:
         full = ("istats", "vel", "svd")
         out += [Case("wf_sismo", f"n{n}_adhoc", mid, nrcv=n, adhoc=("sismo",)),
@@ -146,7 +102,6 @@ def build_cases(c):
                 Case("wf_sismo", f"n{n}_both", mid, nrcv=n, insitu=full, k=K, adhoc=("sismo",),
                      compare=("insitu",))]
 
-    # --- étape 4, précision : écart selon l'intervalle des snapshots -----------------------------
     for k in c.prec_intervals:
         out.append(Case("precision", f"k{k}", mid, snap=k, stats=1, compare=("stats",)))
     return out
@@ -155,10 +110,6 @@ def build_cases(c):
 SCENARIOS = ["mode", "interval", "rcv", "mesh", "dest", "slices",
              "wf_stats", "wf_moments", "wf_ml", "wf_var", "wf_sismo", "precision"]
 
-
-# =============================================================================
-# 2. Lancement d'un run
-# =============================================================================
 def rcv_file(res, n):
     f = res / f"rcv_{n}.txt"
     if not f.exists():
@@ -193,7 +144,7 @@ def insitu_flags(case, out, where):
         elif t.startswith("pod"):
             f += ["--insitu-pod-rank", t[3:]]
             if "insitu" in case.compare:
-                f.append("--insitu-modes")      # nécessaire aux angles entre sous-espaces
+                f.append("--insitu-modes")      
         else:
             raise ValueError(f"analyse in-situ inconnue : {t}")
     return f
@@ -204,7 +155,7 @@ def build_args(case, out, label, json_path, ctx, res, where):
     a = ["--ex", str(ex), "--ey", str(ey), "--ez", str(ez), "--timemax", str(ctx.timemax),
          "--metrics-file", str(json_path), "--run-label", label]
     a += [f"--snapshots={'true' if case.snap > 0 else 'false'}",
-          "--snap-interval", str(case.snap or case.k or 10)]     # toujours > 0 (validation)
+          "--snap-interval", str(case.snap or case.k or 10)]    
     if case.snap > 0:
         a += ["--snap-folder", str(out / "snap")]
     if case.slice > 0:
@@ -235,7 +186,6 @@ def read_json(path):
 
 
 def adhoc_plan(tok, case, out):
-    """-> (commande, [fichiers de temps produits])."""
     snap, sis, slc, ad = out / "snap", out / "sismo", out / "slices", out / "adhoc"
     A = ANALYSIS
     if tok == "desc":
@@ -333,7 +283,7 @@ def run_case(case, rep, ctx, res, args):
         print("  " + " ".join(cmd))
         return True
 
-    timed_sync()                                    # état disque propre avant le run
+    timed_sync()                                   
     with open(log, "w") as f:
         f.write("$ " + " ".join(cmd) + "\n")
         p = subprocess.run(cmd, cwd=out, stdout=f, stderr=subprocess.STDOUT, check=False)
@@ -343,11 +293,10 @@ def run_case(case, rep, ctx, res, args):
         shutil.rmtree(out, ignore_errors=True)
         return False
     rec = read_json(json_path)
-    rec["sync_s"] = timed_sync()                    # vidage du cache : coût réel des écritures
+    rec["sync_s"] = timed_sync()                    
     rec.update({"case_adhoc": "+".join(case.adhoc), "case_insitu": "+".join(case.insitu),
                 "case_compare": "+".join(case.compare), "case_dest": case.dest, "case_k": case.k})
 
-    # --- analyses ad-hoc (scripts Python) ------------------------------------------------
     tot = {"read": 0.0, "compute": 0.0, "plot": 0.0, "write": 0.0, "bytes": 0, "wall": 0.0}
     failed = []
     for tok in case.adhoc:
@@ -374,7 +323,6 @@ def run_case(case, rep, ctx, res, args):
     if failed:
         rec["adhoc_failed"] = "+".join(failed)
 
-    # --- précision ----------------------------------------------------------------------
     interval = case.k or case.snap or 10
     for tok in case.compare:
         if tok == "stats":
@@ -406,9 +354,6 @@ def run_case(case, rep, ctx, res, args):
     return True
 
 
-# =============================================================================
-# 3. Programme principal
-# =============================================================================
 def write_all_csv(res):
     rows, keys = [], []
     for p in sorted(res.glob("*__*__r*.json")):
@@ -490,7 +435,7 @@ def main():
                 print(f"[{k}/{total}] {time.strftime('%H:%M:%S')}  {c.scen} / {c.cfg}  (rep {rep})", flush=True)
                 try:
                     run_case(c, rep, ctx, res, args)
-                except Exception as e:                       # un cas ne doit pas arrêter le bench
+                except Exception as e:                      
                     with open(res / "failed.txt", "a") as f:
                         f.write(f"EXCEPTION : {c.scen}:{c.cfg}:r{rep} : {e!r}\n")
                     print(f"   ECHEC : {e!r}", flush=True)

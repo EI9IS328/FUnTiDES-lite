@@ -187,14 +187,10 @@ void SEMproxy::run()
     if (is_statistics_ && indexTimeSample % stats_interval_ == 0) {
       const auto statisticsStart = std::chrono::steady_clock::now();
       const float median_step = 0.5f;
-      // The first accumulated field initialises max and min (the views start
-      // at 0, which would clip every node to max >= 0 and min <= 0).
       const bool first = (statistics_samples_ == 0);
       statistics_samples_++;
       const int nbStatNodes = m_mesh->getNumberOfNodes();
       #ifdef USE_KOKKOS
-        // Local (shallow) copies of the views: a KOKKOS_LAMBDA must not
-        // capture `this`, or it dereferences host members on the device.
         const auto pn = pnGlobal;
         const auto maxs = pnMaxs;
         const auto mins = pnMins;
@@ -210,7 +206,7 @@ void SEMproxy::run()
           if (first || current < mins(i, 0)) {
             mins(i, 0) = current;
           }
-          means(i, 0) += current;  // divided by the sample count when saved
+          means(i, 0) += current;  
           if (current > medians(i, 0)) {
             medians(i, 0) += median_step;
           } else if (current < medians(i, 0)) {
@@ -227,7 +223,7 @@ void SEMproxy::run()
           if (first || current < pnMins(i, 0)) {
             pnMins(i, 0) = current;
           }
-          pnMeans(i, 0) += current;  // divided by the sample count when saved
+          pnMeans(i, 0) += current; 
           if (current > pnMedians(i, 0)) {
             pnMedians(i, 0) += median_step;
           } else if (current < pnMedians(i, 0)) {
@@ -263,14 +259,12 @@ void SEMproxy::run()
       saveSlice(indexTimeSample);
     }
 
-    // In-situ analyses of the newest field (column i1), no file involved.
     if (insitu_field_on_ &&
         indexTimeSample % insitu_interval_ == 0)
     {
       insituField(indexTimeSample);
     }
 
-    // Save pressure at receiver
     const int order = m_mesh->getOrder();
 
     const auto startReceivers = std::chrono::steady_clock::now();
@@ -306,32 +300,26 @@ void SEMproxy::run()
                           std::chrono::steady_clock::now() - startReceivers)
                           .count();
 
-    // In situ wave propagation speed calculation
     if (rcv_coords_.size() >= 2) 
     {
-        // Detect when the pressure exceeds the threshold for receiver 0
         if (!rcv0_hit && pnAtReceiver(0, indexTimeSample) > eps) 
         {
             rcv0_hit = true;
             arrival_iter_0 = indexTimeSample;
         }
         
-        // Detect when the pressure exceeds the threshold for receiver 1
         if (!rcv1_hit && pnAtReceiver(1, indexTimeSample) > eps) 
         {
             rcv1_hit = true;
             arrival_iter_1 = indexTimeSample;
         }
         
-        // As soon as both receivers are hit, calculate and print the speed once
         if (rcv0_hit && rcv1_hit && wave_speed < 0.0f) 
         {
-            // Distance from source to receiver 0
             float d0 = std::sqrt(std::pow(rcv_coords_[0][0] - src_coord_[0], 2) +
                                  std::pow(rcv_coords_[0][1] - src_coord_[1], 2) +
                                  std::pow(rcv_coords_[0][2] - src_coord_[2], 2));
             
-            // Distance from source to receiver 1
             float d1 = std::sqrt(std::pow(rcv_coords_[1][0] - src_coord_[0], 2) +
                                  std::pow(rcv_coords_[1][1] - src_coord_[1], 2) +
                                  std::pow(rcv_coords_[1][2] - src_coord_[2], 2));
@@ -424,17 +412,14 @@ void SEMproxy::run()
   cout << "---- In Situ Statistics File Write Time : "
        << statistics_write_seconds_ << " seconds." << endl;
 
-  // Affichage explicite des volumes pour le script d'analyse
   cout << "---- Snapshot Bytes : " << snap_bytes_ << endl;
   unsigned long long in_situ_b = 0;
   if (is_statistics_) {
-      // Taille des 4 statistiques stockées : max, min, mean, median (1 float par noeud)
       in_situ_b = static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 4 * sizeof(float);
   }
   cout << "---- In Situ Bytes : " << in_situ_b << endl;
   cout << "---- In Situ Statistics Samples : " << statistics_samples_ << endl;
   
-  // Volume théorique d'une slice 2D pour l'analyse (Etape 3 du TP)
   unsigned long long nodes_2d = (nb_elements_[0] * m_mesh->getOrder() + 1) * 
                                 (nb_elements_[1] * m_mesh->getOrder() + 1);
   unsigned long long slice_bytes = snap_count_ * nodes_2d * sizeof(float);
@@ -445,7 +430,6 @@ void SEMproxy::run()
   writeMetrics();
 }
 
-// Initialize arrays
 void SEMproxy::init_arrays()
 {
   cout << "Allocate host memory for source and pressure values ..." << endl;
@@ -459,7 +443,6 @@ void SEMproxy::init_arrays()
   const int nbReceivers = static_cast<int>(rcv_coords_.size());
   pnAtReceiver =
       allocateArray2D<arrayReal>(nbReceivers, num_sample_, "pnAtReceiver");
-  // Receivers
   rhsElementRcv = allocateVector<vectorInt>(nbReceivers, "rhsElementRcv");
   rhsWeightsRcv = allocateArray2D<arrayReal>(
       nbReceivers, m_mesh->getNumberOfPointsPerElement(), "RHSWeightRcv");
@@ -473,12 +456,9 @@ void SEMproxy::init_arrays()
   }
 }
 
-// Initialize sources
 void SEMproxy::init_source()
 {
   arrayReal myRHSLocation = allocateArray2D<arrayReal>(1, 3, "RHSLocation");
-  // std::cout << "All source are currently are coded on element 50." <<
-  // std::endl;
   std::cout << "All source are currently are coded on middle element."
             << std::endl;
   int ex = nb_elements_[0];
@@ -489,8 +469,6 @@ void SEMproxy::init_source()
   int ly = domain_size_[1];
   int lz = domain_size_[2];
 
-  // Get source element index
-
   int source_index = floor((src_coord_[0] * ex) / lx) +
                      floor((src_coord_[1] * ey) / ly) * ex +
                      floor((src_coord_[2] * ez) / lz) * ey * ex;
@@ -500,7 +478,6 @@ void SEMproxy::init_source()
     rhsElement[i] = source_index;
   }
 
-  // Get coordinates of the corners of the sourc element
   float cornerCoords[8][3];
   int I = 0;
   int nodes_corner[2] = {0, m_mesh->getOrder()};
@@ -519,7 +496,6 @@ void SEMproxy::init_source()
     }
   }
 
-  // initialize source term
   vector<float> sourceTerm =
       myUtils.computeSourceTerm(num_sample_, dt_, f0, sourceOrder);
   for (int j = 0; j < num_sample_; j++)
@@ -529,7 +505,6 @@ void SEMproxy::init_source()
       cout << "Sample " << j << "\t: sourceTerm = " << sourceTerm[j] << endl;
   }
 
-  // get element number of source term
   myElementSource = rhsElement[0];
   cout << "Element number for the source location: " << myElementSource << endl
        << endl;
@@ -554,7 +529,6 @@ void SEMproxy::init_source()
       throw std::runtime_error("Unsupported order: " + std::to_string(order));
   }
 
-  // Receivers computation (one element + one set of weights per receiver)
   for (int r = 0; r < static_cast<int>(rcv_coords_.size()); r++)
   {
     const std::array<float, 3>& rcv = rcv_coords_[r];
@@ -565,7 +539,6 @@ void SEMproxy::init_source()
                              ex;
     rhsElementRcv[r] = receiver_index;
 
-    // Get coordinates of the corners of the receiver element
     float cornerCoordsRcv[8][3];
     I = 0;
     for (int k : nodes_corner)
@@ -604,8 +577,6 @@ void SEMproxy::init_source()
   }
 }
 
-// Read the receivers: from --receivers-file (one "x y z" per line, '#' starts
-// a comment, commas allowed), or the single receiver --rcvx/--rcvy/--rcvz.
 void SEMproxy::loadReceivers(const SemProxyOptions& opt)
 {
   is_sismos_ = (opt.sismos || !opt.receivers_file.empty()) && opt.sismos_save;
@@ -633,7 +604,7 @@ void SEMproxy::loadReceivers(const SemProxyOptions& opt)
       std::istringstream iss(line);
       float x, y, z;
       if (!(iss >> x))
-        continue;  // blank or comment-only line
+        continue; 
       if (!(iss >> y >> z))
         throw std::runtime_error(opt.receivers_file + ":" +
                                  std::to_string(lineNumber) +
@@ -644,7 +615,6 @@ void SEMproxy::loadReceivers(const SemProxyOptions& opt)
       throw std::runtime_error("No receiver found in " + opt.receivers_file);
   }
 
-  // every receiver must lie inside the domain
   for (size_t r = 0; r < rcv_coords_.size(); r++)
   {
     const auto& c = rcv_coords_[r];
@@ -663,10 +633,6 @@ void SEMproxy::loadReceivers(const SemProxyOptions& opt)
             << std::endl;
 }
 
-// Write all the sismograms at the end of the simulation:
-//   sismos.bin        : nbReceivers x num_sample_ float32, receiver-major
-//                        (row r = sismogram of receiver r, no compression)
-//   sismos_meta.json  : shape, dt, receiver coordinates
 void SEMproxy::saveSismos()
 {
   const auto start = std::chrono::steady_clock::now();
@@ -714,9 +680,6 @@ void SEMproxy::saveSismos()
           .count();
 }
 
-// Collect the timings, data sizes and run parameters, and write them as JSON
-// (--metrics-file) and/or as one CSV row (--metrics-csv). No-op if neither is
-// given. Never stops the program: a failure only prints a warning.
 void SEMproxy::writeMetrics()
 {
   if (metrics_file_.empty() && metrics_csv_.empty()) return;
@@ -741,7 +704,6 @@ void SEMproxy::writeMetrics()
 
   RunMetrics m;
 
-  // identification
   m.addStr("label", run_label_);
   char host[256] = "unknown";
   gethostname(host, sizeof(host) - 1);
@@ -756,7 +718,6 @@ void SEMproxy::writeMetrics()
   m.addInt("host_threads", 1);
 #endif
 
-  // parameters of the run
   m.addStr("method", opt_method_);
   m.addStr("implem", opt_implem_);
   m.addStr("mesh", opt_mesh_);
@@ -774,7 +735,6 @@ void SEMproxy::writeMetrics()
   m.addInt("sismos", is_sismos_ ? 1 : 0);
   m.addInt("receivers", static_cast<long long>(rcv_coords_.size()));
 
-  // timings (seconds)
   m.addNum("t_init_s", t_init_s_);
   m.addNum("t_run_s", t_run_s_);
   m.addNum("t_total_s", t_init_s_ + t_run_s_);
@@ -787,10 +747,9 @@ void SEMproxy::writeMetrics()
   m.addNum("t_io_s", tIo);
   m.addNum("t_other_s",
            t_run_s_ - t_compute_s_ - tIo - t_receivers_s_ -
-               tSlice);  // stdout, swap...
+               tSlice); 
   m.addNum("io_fraction", t_run_s_ > 0 ? tIo / t_run_s_ : 0.0);
 
-  // data written
   m.addInt("snapshot_files", snap_count_);
   m.addInt("snapshot_bytes", static_cast<long long>(snap_bytes_));
   m.addInt("nodes_bytes", static_cast<long long>(nodesBytes));
@@ -798,11 +757,8 @@ void SEMproxy::writeMetrics()
   m.addInt("total_bytes", static_cast<long long>(totalBytes));
   m.addNum("snapshot_MBps", tSnap > 0 ? snap_bytes_ / mega / tSnap : 0.0);
   m.addNum("io_MBps", tIo > 0 ? (snap_bytes_ + sismoBytes) / mega / tIo : 0.0);
-  // always present (-1 = not measured): a column that appears only in some runs
-  // makes RunMetrics::appendCsv refuse the row of the others
   m.addNum("wave_speed_m_s", wave_speed);
 
-  // pressure statistics (--stats): max, min, mean, median, updated in situ
   const unsigned long long statsBytes =
       is_statistics_ ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) *
                            4 * sizeof(float)
@@ -818,7 +774,6 @@ void SEMproxy::writeMetrics()
   m.addNum("t_stats_write_s", statistics_write_seconds_);
   m.addInt("stats_bytes", static_cast<long long>(statsBytes));
   m.addNum("t_snapshots_copy_s", snap_host_copy_seconds_);
-  // slices (--slice)
   m.addInt("slices", is_slices_ ? 1 : 0);
   m.addInt("slice_interval", is_slices_ ? slice_interval_ : 0);
   m.addStr("slice_axis", is_slices_ ? std::string(1, "xyz"[slice_axis_]) : "");
@@ -830,11 +785,9 @@ void SEMproxy::writeMetrics()
   m.addNum("t_slices_copy_s", slice_host_copy_seconds_);
   m.addNum("t_slices_write_s", slice_write_seconds_);
   m.addNum("t_slices_s", tSlice);
-  // what a 2D slice per snapshot would have cost (no slice output yet)
   m.addInt("slice_bytes_theoretical",
            static_cast<long long>(snap_count_ * nodes2d * sizeof(float)));
 
-  // in-situ analyses
   m.addInt("insitu_stats", insitu_stats_on_ ? 1 : 0);
   m.addInt("insitu_velocity", insitu_velocity_on_ ? 1 : 0);
   m.addInt("insitu_sismo_svd", insitu_svd_on_ ? 1 : 0);
@@ -864,7 +817,6 @@ void SEMproxy::writeMetrics()
                (insitu_pod_rank_ > 0 ? insitu_pod_rank_ + 1 : 0) *
                static_cast<long long>(sizeof(float)));
 
-  // memory of the host process
   m.addNum("peak_rss_MiB", peakRssMiB());
 
   try
@@ -914,7 +866,7 @@ SolverFactory::methodType SEMproxy::getMethod(string methodArg)
 
 float SEMproxy::find_cfl_dt(float cfl_factor)
 {
-  float sqrtDim3 = 1.73;  // to change for 2d
+  float sqrtDim3 = 1.73;  
   float min_spacing = m_mesh->getMinSpacing();
   float v_max = m_mesh->getMaxSpeed();
 
@@ -923,7 +875,6 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   return dt;
 }
 
-// In-situ analyses --------------------------------------------------------
 void SEMproxy::initInsitu(const SemProxyOptions& opt)
 {
   insitu_stats_on_ = opt.insitu_stats;
@@ -941,7 +892,7 @@ void SEMproxy::initInsitu(const SemProxyOptions& opt)
     double rf = 1e300;
     for (int d = 0; d < 3; d++)
       rf = std::min(rf, static_cast<double>(std::min(src_coord_[d], domain_size_[d] - src_coord_[d])));
-    insitu_r_free_ = rf - 30.0;  // same margin as analysis/adhoc_ml.py
+    insitu_r_free_ = rf - 30.0;  
   }
   if (insitu_svd_on_)
   {
@@ -990,7 +941,6 @@ void SEMproxy::initInsitu(const SemProxyOptions& opt)
   }
 }
 
-// Analyse the newest field (column i1 of pnGlobal), before swap(i1, i2).
 void SEMproxy::insituField(int indexTimeSample)
 {
   using clock = std::chrono::steady_clock;
@@ -1026,8 +976,6 @@ void SEMproxy::insituField(int indexTimeSample)
 
   if (insitu_velocity_on_ || insitu_maps_on_)
   {
-    // Where is the largest |p|? Its distance to the source is the crest radius,
-    // which grows at the wave speed; the same value also drives the maps.
     const auto t0 = clock::now();
     insitu::ArgMaxAbs am;
 #ifdef USE_KOKKOS
@@ -1068,9 +1016,6 @@ void SEMproxy::insituField(int indexTimeSample)
 
   if (insitu_var_on_)
   {
-    // Variance comparison. The three algorithms run on the same field, each is
-    // timed alone (device ones are fenced). The host ones need the field copied
-    // (t_copy), which is the price of a non-parallel algorithm.
     using clk = std::chrono::steady_clock;
     auto secs = [](clk::time_point a) {
       return std::chrono::duration<double>(clk::now() - a).count();
@@ -1099,7 +1044,7 @@ void SEMproxy::insituField(int indexTimeSample)
       row.chan =
           insitu::varianceWelfordChanOnDevice(pnGlobal, i1, nbNodes, off);
       row.t_chan = secs(t);
-      t = clk::now();  // full moments (min, max, skew, kurtosis...) for scale
+      t = clk::now();  
       insitu::momentsOnDevice(pnGlobal, i1, nbNodes, off);
       row.t_moments = secs(t);
 #endif
@@ -1117,7 +1062,6 @@ void SEMproxy::insituField(int indexTimeSample)
 #endif
 }
 
-// Write the in-situ results (end of the run).
 void SEMproxy::finishInsitu()
 {
   if (!insitu_any_) return;
@@ -1183,7 +1127,6 @@ void SEMproxy::finishInsitu()
   }
 #endif
 
-  // --- velocity ------------------------------------------------------------
   if (insitu_velocity_on_)
   {
     const auto t0 = std::chrono::steady_clock::now();
@@ -1200,7 +1143,6 @@ void SEMproxy::finishInsitu()
     else
       f << "null";
     f << ",\n  \"sismos\": ";
-    // the sismograms are in memory (pnAtReceiver), saved or not
     if (rcv_coords_.size() >= 3)
     {
       insitu::Ols ols;
@@ -1217,7 +1159,6 @@ void SEMproxy::finishInsitu()
         for (int t = 0; t < num_sample_; t++) row[t] = pnAtReceiver(r, t);
         ols.add(std::sqrt(d2), insitu::pickArrival(row, static_cast<double>(dt_)));
       }
-      // a flat fit (b == 0, e.g. a null field) gives inf/nan: not valid JSON
       if (ols.fit(a, b, se, r2) && b != 0.0 && std::isfinite(se))
       {
         const double cc = 1.0 / b;
@@ -1234,7 +1175,6 @@ void SEMproxy::finishInsitu()
     insitu_velocity_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
   }
 
-  // --- singular values of the sismo matrix ------------------------------------
   if (insitu_svd_on_)
   {
     const auto t0 = std::chrono::steady_clock::now();
@@ -1254,7 +1194,6 @@ void SEMproxy::finishInsitu()
   }
 
 #ifdef USE_KOKKOS
-  // --- maps and k-means ---------------------------------------------------------
   if (insitu_maps_on_)
   {
     const int N = m_mesh->getNumberOfNodes();
@@ -1279,8 +1218,6 @@ void SEMproxy::finishInsitu()
             << insitu_folder_ << std::endl;
 }
 
-// Prepare the snapshot output: folder, node coordinates, metadata.
-// Nothing is done (and nothing is written) if snapshots are disabled.
 void SEMproxy::initSnapshots(const SemProxyOptions& opt)
 {
   is_snapshots_ = opt.snapshots;
@@ -1294,8 +1231,6 @@ void SEMproxy::initSnapshots(const SemProxyOptions& opt)
   const int nbNodes = m_mesh->getNumberOfNodes();
   snap_buffer_.resize(nbNodes);
 
-  // Node coordinates: nbNodes x 3 float32, row n = (x, y, z) of node n.
-  // Written once, it gives the node <-> coordinates mapping of every snapshot.
   {
     std::vector<float> coords(static_cast<size_t>(nbNodes) * 3);
     for (int n = 0; n < nbNodes; n++)
@@ -1308,7 +1243,6 @@ void SEMproxy::initSnapshots(const SemProxyOptions& opt)
             coords.size() * sizeof(float));
   }
 
-  // Metadata (JSON) so that a visualisation script knows how to read the files.
   {
     std::ofstream f(snap_folder_ + "/snapshots_meta.json");
     if (!f) throw std::runtime_error("Cannot write snapshots_meta.json");
@@ -1333,13 +1267,10 @@ void SEMproxy::initSnapshots(const SemProxyOptions& opt)
             << " iterations in folder '" << snap_folder_ << "'" << std::endl;
 }
 
-// Save the newest pressure field. After computeOneStep the new time step is
-// stored in column i1 of pnGlobal (updatePressureField writes into i1), so
-// this must be called before swap(i1, i2) in run().
 void SEMproxy::saveSnapshot(int indexTimeSample)
 {
 #ifdef USE_KOKKOS
-  Kokkos::fence();  // make sure the device is done before reading on the host
+  Kokkos::fence(); 
 #endif
 
   const int nbNodes = m_mesh->getNumberOfNodes();
@@ -1369,7 +1300,7 @@ void SEMproxy::saveMaxField()
 {
   const auto start = std::chrono::steady_clock::now();
 #ifdef USE_KOKKOS
-  Kokkos::fence();  // make sure the device is done before reading on the host
+  Kokkos::fence();  
 #endif
 
   const int nbNodes = m_mesh->getNumberOfNodes();
@@ -1401,7 +1332,7 @@ void SEMproxy::saveMinField()
 {
   const auto start = std::chrono::steady_clock::now();
 #ifdef USE_KOKKOS
-  Kokkos::fence();  // make sure the device is done before reading on the host
+  Kokkos::fence(); 
 #endif
 
   const int nbNodes = m_mesh->getNumberOfNodes();
@@ -1433,7 +1364,7 @@ void SEMproxy::saveMeanField()
 {
   const auto start = std::chrono::steady_clock::now();
 #ifdef USE_KOKKOS
-  Kokkos::fence();  // make sure the device is done before reading on the host
+  Kokkos::fence(); 
 #endif
 
   const int nbNodes = m_mesh->getNumberOfNodes();
@@ -1466,7 +1397,7 @@ void SEMproxy::saveMedianField()
 {
   const auto start = std::chrono::steady_clock::now();
 #ifdef USE_KOKKOS
-  Kokkos::fence();  // make sure the device is done before reading on the host
+  Kokkos::fence();  
 #endif
 
   const int nbNodes = m_mesh->getNumberOfNodes();
@@ -1494,13 +1425,6 @@ void SEMproxy::saveMedianField()
             << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
 }
 
-// Select the plane of nodes {axis = coord} and write its description.
-// The plane is snapped to the nearest plane of existing nodes (the Gauss-
-// Lobatto-Legendre nodes are not equally spaced, an arbitrary plane would
-// cut the elements between nodes): no interpolation, the values are the
-// exact nodal values, identical to the ones of a full snapshot. Coordinates
-// are rounded to 1e-3 m to group the nodes of a plane, as analysis/adhoc_io.py
-// (Plane) does, so that both pick the same nodes.
 void SEMproxy::initSlices(const SemProxyOptions& opt)
 {
   is_slices_ = opt.slice;
@@ -1548,7 +1472,7 @@ void SEMproxy::initSlices(const SemProxyOptions& opt)
   namespace fs = std::filesystem;
   fs::create_directories(slice_folder_);
 
-  {  // node indices (into a full snapshot) and coordinates of the plane
+  {  
     std::ofstream f(slice_folder_ + "/slice_indices.bin", std::ios::binary);
     if (!f) throw std::runtime_error("Cannot write slice_indices.bin");
     f.write(reinterpret_cast<const char*>(idx.data()),
@@ -1594,17 +1518,12 @@ void SEMproxy::initSlices(const SemProxyOptions& opt)
             << " iterations in folder '" << slice_folder_ << "'" << std::endl;
 }
 
-// Save the plane of the newest pressure field (column i1 of pnGlobal). Only
-// the nodes of the plane are gathered on the device and sent to the host,
-// instead of the whole field: nodes^(2/3) values instead of nodes. Like
-// saveSnapshot, this must be called before swap(i1, i2) in run().
 void SEMproxy::saveSlice(int indexTimeSample)
 {
   using clock = std::chrono::steady_clock;
   const auto extractStart = clock::now();
 #ifdef USE_KOKKOS
   {
-    // local copies: the lambda must not capture `this`
     const auto idx = slice_idx_;
     const auto buf = slice_buf_;
     const auto pn = pnGlobal;

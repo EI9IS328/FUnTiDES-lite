@@ -7,16 +7,12 @@
 #SBATCH --ntasks-per-node=1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
-# Noeud exclusif : sinon d'autres jobs perturbent les mesures (temps, I/O).
-# Si la file d'attente est trop longue, supprime cette ligne (et dis-le dans le rapport).
 #SBATCH --exclusive
 
 set -e
 
-# Variables d'environnement (toutes facultatives) :
 #   REPS=3  TIMEMAX=1.5  QUICK=0|1  SCENARIOS="all"  ONLY=<regex scénario:config>
 #   BENCH_BIN=<binaire déjà compilé>  RES_DIR=<dossier>  PYTHON=python3  SIZES="S=40,M=70,L=100"
-# Tout le pilotage (cas, ad-hoc, comparaisons) est dans bench/bench_stats.py.
 REPS=${REPS:-3}
 TIMEMAX=${TIMEMAX:-}
 QUICK=${QUICK:-0}
@@ -98,7 +94,6 @@ mkdir -p "${RES_DIR}"
     echo "--- stockage partagé (${SHARED_OUT})"; mkdir -p "${SHARED_OUT}";  df -PT "${SHARED_OUT}" 2>/dev/null | tail -1
 } > "${RES_DIR}/bench_env.txt" 2>&1 || true
 
-# Build sans GPU (BENCH_BIN) : --insitu-stats ne peut pas calculer sur le GPU.
 WHERE=gpu
 if [ -n "${BENCH_BIN:-}" ] && ! nvidia-smi -L >/dev/null 2>&1; then WHERE=host; fi
 

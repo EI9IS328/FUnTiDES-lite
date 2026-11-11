@@ -7,68 +7,57 @@
 class SemProxyOptions
 {
  public:
-  // Defaults
   int order = 2;
   int ex = 50, ey = 50, ez = 50;
   float lx = 2000.f, ly = 2000.f, lz = 2000.f;
   float srcx = 1010.f, srcy = 1010.f, srcz = 1010.f;
   float rcvx = 1410.f, rcvy = 1010.f, rcvz = 1010.f;
-  std::string implem = "makutu";  // makutu|shiva
-  std::string method = "sem";     // sem|dg
+  std::string implem = "makutu"; 
+  std::string method = "sem";    
   std::string mesh = "cartesian";
   float dt = 0.001;
   float timemax = 1.5;
   bool autodt = false;
-  // sponge boundaries parameters
   float boundaries_size = 0;
   bool surface_sponge = false;
   float taper_delta = 0.015;
-  // Boolean to tell if the model is charged on nodes or on element
   bool isModelOnNodes = false;
   bool isElastic = false;
 
-  // sismograms (pressure at a list of receivers, saved at the end)
-  bool sismos = false;                    // enable sismogram saving
-  bool sismos_save = true;                // false: keep the sismograms in memory
-                                          // (in-situ analyses only), no file
-  std::string receivers_file = "";         // text file: one "x y z" per line
-  std::string sismo_folder = "sismos";   // output folder
+  bool sismos = false;                   
+  bool sismos_save = true;                
+  std::string receivers_file = "";         
+  std::string sismo_folder = "sismos";  
 
-  // snapshots (full pnGlobal wavefield saved at regular intervals)
   bool snapshots = true;                       
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
   bool stats = false;
-  // slices: one plane of nodes of the pressure field, saved at regular
-  // intervals (a 2D output instead of the whole 3D snapshot)
   bool slice = false;
-  std::string slice_axis = "z";   // x|y|z: normal of the plane
-  float slice_coord = -1.f;        // position on that axis (< 0: middle of the domain)
-  int slice_interval = 0;          // 0 = --snap-interval
+  std::string slice_axis = "z";  
+  float slice_coord = -1.f;       
+  int slice_interval = 0;          
   std::string slice_folder = "slices";
-  int stats_interval = 0;                       // iterations between two updates of
-                                                // the --stats fields (0 = --snap-interval)
+  int stats_interval = 0;                       
 
-  // in-situ analyses (computed during the run, no file is read)
-  bool insitu_stats = false;        // Welford statistics of pnGlobal + sismos
-  std::string insitu_where = "gpu"; // gpu: parallel_reduce | host: copy first
-  int insitu_pod_rank = 0;          // streaming POD, max number of modes (0=off)
-  int insitu_interval = 0;          // iterations between two in-situ analyses
-                                    // (0 = same as --snap-interval)
-  std::string insitu_folder = "insitu";  // output folder
-  bool insitu_modes = false;        // also write the POD modes (N x rank floats)
-  bool insitu_velocity = false;     // wave speed: snapshots (streaming) + sismos
-  bool insitu_sismo_svd = false;    // singular values of the sismo matrix (flux)
-  int insitu_kmeans = 0;            // k-means (k in [2,8]) on per-node maps
-  bool insitu_maps = false;         // per-node maps (max |p|, first arrival, peak)
-  float insitu_arrival_rel = 1e-3f; // first arrival: |p| >= rel * running max
-  bool insitu_var_compare = false;  // compare 3 variance algorithms (result+time)
-  std::string insitu_var_offsets = "0";  // comma list: offsets added to p
+  bool insitu_stats = false;        
+  std::string insitu_where = "gpu"; 
+  int insitu_pod_rank = 0;         
+  int insitu_interval = 0;          
+                                    
+  std::string insitu_folder = "insitu"; 
+  bool insitu_modes = false;       
+  bool insitu_velocity = false;     
+  bool insitu_sismo_svd = false;    
+  int insitu_kmeans = 0;           
+  bool insitu_maps = false;         
+  float insitu_arrival_rel = 1e-3f;
+  bool insitu_var_compare = false;  
+  std::string insitu_var_offsets = "0";  
 
-  // run metrics (timings, data sizes, parameters of the run)
-  std::string metrics_file = "";  // JSON, one file per run ("" = disabled)
-  std::string metrics_csv = "";   // CSV, one row appended per run
-  std::string run_label = "";     // free tag stored in the metrics
+  std::string metrics_file = ""; 
+  std::string metrics_csv = "";  
+  std::string run_label = "";    
 
   void validate() const
   {
@@ -103,7 +92,6 @@ class SemProxyOptions
       throw std::runtime_error("lx/ly/lz must be > 0");
   }
 
-  // Bind CLI flags to this instance (no --help here)
   static void bind_cli(cxxopts::Options& opts, SemProxyOptions& o)
   {
     opts.add_options()("o,order", "Order of approximation",
