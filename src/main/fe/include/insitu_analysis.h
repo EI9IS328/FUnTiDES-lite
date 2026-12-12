@@ -288,32 +288,6 @@ struct Ols
   }
 };
 
-/// Arrival time of the direct wave in one sismogram (same rule as pick_arrival
-/// in analysis/adhoc_ml.py): first sample above 2 % of max|s|, then the peak of
-/// |s| in the next `window` seconds (the later reflections are ignored).
-inline double pickArrival(const std::vector<float>& s, double dt,
-                          double coarseRel = 0.02, double window = 0.25)
-{
-  double amax = 0.0;
-  for (float v : s) amax = std::max(amax, std::fabs(static_cast<double>(v)));
-  size_t i0 = 0;
-  while (i0 < s.size() && std::fabs(static_cast<double>(s[i0])) < coarseRel * amax) i0++;
-  if (i0 >= s.size()) i0 = 0;
-  const size_t i1 = std::min(s.size(), i0 + static_cast<size_t>(std::llround(window / dt)));
-  size_t best = i0;
-  double bv = -1.0;
-  for (size_t i = i0; i < i1; i++)
-  {
-    const double a = std::fabs(static_cast<double>(s[i]));
-    if (a > bv)
-    {
-      bv = a;
-      best = i;
-    }
-  }
-  return static_cast<double>(best) * dt;
-}
-
 /**
  * Streaming SVD of the sismo matrix [receivers x time]: the singular values are
  * the square roots of the eigenvalues of G = sum_t s(t) s(t)^T, a small

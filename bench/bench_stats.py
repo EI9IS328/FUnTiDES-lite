@@ -86,7 +86,7 @@ def build_cases(c):
                 Case("wf_moments", f"{name}_insitu", mesh, insitu=("istats",), k=K),
                 Case("wf_moments", f"{name}_both", mesh, snap=K, insitu=("istats",), k=K,
                      adhoc=("hist",), compare=("insitu",))]
-        ml = ("pod8", "vel", "maps", "km3")
+        ml = ("pod8", "maps", "km3")
         out += [Case("wf_ml", f"{name}_adhoc", mesh, snap=K, adhoc=("ml",)),
                 Case("wf_ml", f"{name}_insitu", mesh, insitu=ml, k=K),
                 Case("wf_ml", f"{name}_both", mesh, snap=K, insitu=ml, k=K, adhoc=("ml",),
@@ -95,7 +95,7 @@ def build_cases(c):
                 Case("wf_var", f"{name}_insitu", mesh, insitu=("var",), k=K)]
 
     for n in c.wf_rcvs:
-        full = ("istats", "vel", "svd")
+        full = ("istats", "svd")
         out += [Case("wf_sismo", f"n{n}_adhoc", mid, nrcv=n, adhoc=("sismo",)),
                 Case("wf_sismo", f"n{n}_insitu", mid, nrcv=n, sismos_save=False, insitu=full, k=K),
                 Case("wf_sismo", f"n{n}_insitu_svd", mid, nrcv=n, sismos_save=False, insitu=("svd",), k=K),
@@ -131,8 +131,6 @@ def insitu_flags(case, out, where):
             f += ["--insitu-stats", "--insitu-where", where]
         elif t == "istats-host":
             f += ["--insitu-stats", "--insitu-where", "host"]
-        elif t == "vel":
-            f.append("--insitu-velocity")
         elif t == "svd":
             f.append("--insitu-sismo-svd")
         elif t == "maps":

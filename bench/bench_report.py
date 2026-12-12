@@ -41,7 +41,7 @@ def load_runs(folder):
                             - m["t_slices_tot_s"] - m["t_stats_tot_s"] - m["t_insitu_tot_s"])
         m["data_MB"] = (m["total_bytes"] + g("stats_bytes")) / 1e6
         m["has_workflow"] = int(bool(m.get("stats") or m.get("slices") or m.get("insitu_stats")
-                                     or m.get("insitu_velocity") or m.get("insitu_sismo_svd")
+                                      or m.get("insitu_sismo_svd")
                                      or m.get("insitu_maps") or m.get("insitu_kmeans")
                                      or m.get("insitu_var_compare") or m.get("insitu_pod_rank")
                                      or m["t_adhoc_wall_s"] > 0))

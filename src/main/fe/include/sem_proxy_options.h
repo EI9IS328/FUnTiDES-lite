@@ -47,7 +47,6 @@ class SemProxyOptions
                                     
   std::string insitu_folder = "insitu"; 
   bool insitu_modes = false;       
-  bool insitu_velocity = false;     
   bool insitu_sismo_svd = false;    
   int insitu_kmeans = 0;           
   bool insitu_maps = false;         
@@ -184,10 +183,6 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.insitu_folder))(
         "insitu-modes", "Also write the POD modes (insitu_pod_modes.bin)",
         cxxopts::value<bool>(o.insitu_modes))(
-        "insitu-velocity",
-        "In-situ wave speed: regression of the crest radius (snapshots, "
-        "streaming) and arrival times (sismos)",
-        cxxopts::value<bool>(o.insitu_velocity))(
         "insitu-sismo-svd",
         "In-situ singular values of the sismo matrix (streaming Gram matrix)",
         cxxopts::value<bool>(o.insitu_sismo_svd))(

@@ -168,13 +168,6 @@ void SEMproxy::run()
                                    rhsWeights);
   const auto runStart = std::chrono::steady_clock::now();
 
-  // to compute speed
-  bool rcv0_hit = false;
-  bool rcv1_hit = false;
-  int arrival_iter_0 = -1;
-  int arrival_iter_1 = -1;
-  const float eps = 0.001f;
-
   for (int indexTimeSample = 0; indexTimeSample < num_sample_;
        indexTimeSample++)
   {
@@ -291,43 +284,19 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
                           std::chrono::steady_clock::now() - startReceivers)
                           .count();
 
-    if (rcv_coords_.size() >= 2) 
+    const auto t0 = std::chrono::steady_clock::now();
+    const int nRcv = static_cast<int>(rcv_coords_.size());
+    if (static_cast<int>(speed_peak_abs_.size()) != nRcv)
+      speed_peak_abs_.assign(nRcv, 0.0f);
+    for (int r = 0; r < nRcv; r++)
     {
-        if (!rcv0_hit && pnAtReceiver(0, indexTimeSample) > eps) 
-        {
-            rcv0_hit = true;
-            arrival_iter_0 = indexTimeSample;
-        }
-        
-        if (!rcv1_hit && pnAtReceiver(1, indexTimeSample) > eps) 
-        {
-            rcv1_hit = true;
-            arrival_iter_1 = indexTimeSample;
-        }
-        
-        if (rcv0_hit && rcv1_hit && wave_speed < 0.0f) 
-        {
-            float d0 = std::sqrt(std::pow(rcv_coords_[0][0] - src_coord_[0], 2) +
-                                 std::pow(rcv_coords_[0][1] - src_coord_[1], 2) +
-                                 std::pow(rcv_coords_[0][2] - src_coord_[2], 2));
-            
-            float d1 = std::sqrt(std::pow(rcv_coords_[1][0] - src_coord_[0], 2) +
-                                 std::pow(rcv_coords_[1][1] - src_coord_[1], 2) +
-                                 std::pow(rcv_coords_[1][2] - src_coord_[2], 2));
-            
-            float d = std::abs(d0 - d1);
-            float delta_t = std::abs(arrival_iter_0 - arrival_iter_1) * dt_;
-            
-            if (delta_t > 0.0f) 
-            {
-                wave_speed = d / delta_t;
-                std::cout << "\n[In situ] Wave speed detected at iteration " << indexTimeSample << ":" << std::endl;
-                std::cout << "  -> Arrival Rcv0: " << arrival_iter_0 
-                          << " | Arrival Rcv1: " << arrival_iter_1 << std::endl;
-                std::cout << "  -> Propagation speed: " << wave_speed << " m/s\n" << std::endl;
-            }
-        }
+      const float a = std::fabs(pnAtReceiver(r, indexTimeSample));
+      if (a > speed_peak_abs_[r]) speed_peak_abs_[r] = a;
     }
+    t_speed_s_ += std::chrono::duration<double>(
+                      std::chrono::steady_clock::now() - t0).count();
+
+    
     if (insitu_svd_on_)
     {
       const auto t0 = std::chrono::steady_clock::now();
@@ -344,6 +313,35 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
 
     totalOutputTime += std::chrono::steady_clock::now() - startOutputTime;
   }
+
+  const auto t0 = std::chrono::steady_clock::now();
+  double n = 0, sd = 0, st = 0, sdd = 0, sdt = 0, stt = 0;
+  for (size_t r = 0; r < rcv_coords_.size(); r++)
+  {
+    if (speed_peak_abs_.empty() || speed_peak_abs_[r] <= 0.0f) continue;
+    const float thr = speed_rel_ * speed_peak_abs_[r];
+    int it = 0;
+    while (it < num_sample_ && std::fabs(pnAtReceiver(r, it)) <= thr) it++;
+    const double d = std::sqrt(std::pow(rcv_coords_[r][0] - src_coord_[0], 2) +
+                                std::pow(rcv_coords_[r][1] - src_coord_[1], 2) +
+                                std::pow(rcv_coords_[r][2] - src_coord_[2], 2));
+    const double t = it * static_cast<double>(dt_);
+    n += 1; sd += d; st += t; sdd += d * d; sdt += d * t; stt += t * t;
+  }
+  const double vd = n * sdd - sd * sd;
+  if (n >= 3 && vd > 0)
+  {
+    const double slope = (n * sdt - sd * st) / vd;   // = 1/c
+    speed_t0_ = (st - slope * sd) / n;
+    const double vt = n * stt - st * st;
+    speed_r2_ = vt > 0 ? (n * sdt - sd * st) * (n * sdt - sd * st) / (vd * vt) : 0.0;
+    if (slope > 0) speed_c_ = 1.0 / slope;
+  }
+  t_speed_s_ += std::chrono::duration<double>(
+                    std::chrono::steady_clock::now() - t0).count();
+  std::cout << "---- In-situ speed : c = " << speed_c_ << " m/s (t0 = "
+            << speed_t0_ << " s, r2 = " << speed_r2_ << ", "
+            << static_cast<int>(n) << " receivers)" << std::endl;
 
   if (is_sismos_) saveSismos();
   finishInsitu();
@@ -726,6 +724,11 @@ void SEMproxy::writeMetrics()
   m.addInt("sismos", is_sismos_ ? 1 : 0);
   m.addInt("receivers", static_cast<long long>(rcv_coords_.size()));
 
+  m.addNum("speed_c_m_s", speed_c_);
+  m.addNum("speed_t0_s", speed_t0_);
+  m.addNum("speed_r2", speed_r2_);
+  m.addNum("t_speed_s", t_speed_s_);
+
   m.addNum("t_init_s", t_init_s_);
   m.addNum("t_run_s", t_run_s_);
   m.addNum("t_total_s", t_init_s_ + t_run_s_);
@@ -780,7 +783,6 @@ void SEMproxy::writeMetrics()
            static_cast<long long>(snap_count_ * nodes2d * sizeof(float)));
 
   m.addInt("insitu_stats", insitu_stats_on_ ? 1 : 0);
-  m.addInt("insitu_velocity", insitu_velocity_on_ ? 1 : 0);
   m.addInt("insitu_sismo_svd", insitu_svd_on_ ? 1 : 0);
   m.addInt("insitu_maps", insitu_maps_on_ ? 1 : 0);
   m.addInt("insitu_kmeans", insitu_kmeans_k_);
@@ -795,12 +797,10 @@ void SEMproxy::writeMetrics()
   m.addNum("t_insitu_sismo_s", insitu_sismo_s_);
   m.addNum("t_insitu_argmax_s", insitu_argmax_s_);
   m.addNum("t_insitu_maps_s", insitu_maps_s_);
-  m.addNum("t_insitu_velocity_s", insitu_velocity_s_);
   m.addNum("t_insitu_kmeans_s", insitu_kmeans_s_);
   m.addNum("t_insitu_svd_s", insitu_svd_s_);
   m.addNum("t_insitu_total_s", insitu_stats_s_ + insitu_pod_s_ + insitu_sismo_s_ +
-                                   insitu_argmax_s_ + insitu_maps_s_ + insitu_velocity_s_ +
-                                   insitu_kmeans_s_ + insitu_svd_s_);
+                                   insitu_argmax_s_ + insitu_maps_s_+ insitu_kmeans_s_ + insitu_svd_s_);
   m.addInt("insitu_bus_field_bytes", static_cast<long long>(insitu_copy_bytes_));
   m.addInt("insitu_bus_result_bytes", static_cast<long long>(insitu_result_bytes_));
   m.addInt("insitu_pod_basis_bytes",
@@ -874,17 +874,10 @@ void SEMproxy::initInsitu(const SemProxyOptions& opt)
   insitu_modes_ = opt.insitu_modes;
   insitu_pod_rank_ = opt.insitu_pod_rank;
   insitu_var_on_ = opt.insitu_var_compare;
-  insitu_velocity_on_ = opt.insitu_velocity;
   insitu_svd_on_ = opt.insitu_sismo_svd && !rcv_coords_.empty();
   insitu_kmeans_k_ = opt.insitu_kmeans;
   insitu_maps_on_ = opt.insitu_maps || opt.insitu_kmeans > 0;
   insitu_arrival_rel_ = opt.insitu_arrival_rel;
-  {
-    double rf = 1e300;
-    for (int d = 0; d < 3; d++)
-      rf = std::min(rf, static_cast<double>(std::min(src_coord_[d], domain_size_[d] - src_coord_[d])));
-    insitu_r_free_ = rf - 30.0;  
-  }
   if (insitu_svd_on_)
   {
     if (rcv_coords_.size() > 256)
@@ -897,8 +890,7 @@ void SEMproxy::initInsitu(const SemProxyOptions& opt)
 #else
   if (insitu_maps_on_) throw std::runtime_error("--insitu-maps/--insitu-kmeans need a Kokkos build");
 #endif
-  insitu_field_on_ = insitu_stats_on_ || opt.insitu_pod_rank > 0 || insitu_var_on_ ||
-                     insitu_velocity_on_ || insitu_maps_on_;
+  insitu_field_on_ = insitu_stats_on_ || opt.insitu_pod_rank > 0 || insitu_var_on_ || insitu_maps_on_;
   insitu_any_ = insitu_field_on_ || insitu_svd_on_;
   insitu_var_offsets_.clear();
   {
@@ -965,7 +957,7 @@ void SEMproxy::insituField(int indexTimeSample)
     insitu_stats_s_ += std::chrono::duration<double>(clock::now() - t0).count();
   }
 
-  if (insitu_velocity_on_ || insitu_maps_on_)
+  if (insitu_maps_on_)
   {
     const auto t0 = clock::now();
     insitu::ArgMaxAbs am;
@@ -980,19 +972,6 @@ void SEMproxy::insituField(int indexTimeSample)
     }
 #endif
     insitu_argmax_s_ += std::chrono::duration<double>(clock::now() - t0).count();
-    if (insitu_velocity_on_ && am.v > 0.0)
-    {
-      const auto t1 = clock::now();
-      double r2 = 0.0;
-      for (int d = 0; d < 3; d++)
-      {
-        const double e = static_cast<double>(m_mesh->nodeCoord(am.i, d)) - src_coord_[d];
-        r2 += e * e;
-      }
-      const double r = std::sqrt(r2);
-      if (r >= 100.0 && r <= insitu_r_free_) insitu_ols_snap_.add(indexTimeSample * static_cast<double>(dt_), r);
-      insitu_velocity_s_ += std::chrono::duration<double>(clock::now() - t1).count();
-    }
     insitu_global_max_ = std::max(insitu_global_max_, am.v);
     insitu_last_it_ = indexTimeSample;
 #ifdef USE_KOKKOS
@@ -1117,54 +1096,6 @@ void SEMproxy::finishInsitu()
     if (insitu_modes_) insitu_pod_->writeModes(insitu_folder_ + "/" + modes);
   }
 #endif
-
-  if (insitu_velocity_on_)
-  {
-    const auto t0 = std::chrono::steady_clock::now();
-    std::ofstream f(insitu_folder_ + "/insitu_velocity.json");
-    if (!f) throw std::runtime_error("Cannot write insitu_velocity.json");
-    f.precision(12);
-    f << "{\n";
-    double a, b, se, r2;
-    f << "  \"snapshots\": ";
-    if (insitu_ols_snap_.fit(a, b, se, r2) && std::isfinite(b) && std::isfinite(se))
-      f << "{\"c_estimated\": " << b << ", \"c_stderr\": " << se << ", \"r2\": " << r2
-        << ", \"n_snapshots_used\": " << insitu_ols_snap_.n << ", \"free_radius_m\": " << insitu_r_free_
-        << ", \"fit_intercept\": " << a << "}";
-    else
-      f << "null";
-    f << ",\n  \"sismos\": ";
-    if (rcv_coords_.size() >= 3)
-    {
-      insitu::Ols ols;
-      std::vector<float> row(num_sample_);
-      for (size_t r = 0; r < rcv_coords_.size(); r++)
-      {
-        double d2 = 0.0;
-        for (int d = 0; d < 3; d++)
-        {
-          const double e = static_cast<double>(rcv_coords_[r][d]) - src_coord_[d];
-          d2 += e * e;
-        }
-        if (d2 <= 0.0) continue;
-        for (int t = 0; t < num_sample_; t++) row[t] = pnAtReceiver(r, t);
-        ols.add(std::sqrt(d2), insitu::pickArrival(row, static_cast<double>(dt_)));
-      }
-      if (ols.fit(a, b, se, r2) && b != 0.0 && std::isfinite(se))
-      {
-        const double cc = 1.0 / b;
-        f << "{\"c_estimated\": " << cc << ", \"c_stderr\": " << se * cc * cc
-          << ", \"source_delay_t0\": " << a << ", \"r2\": " << r2
-          << ", \"n_receivers\": " << ols.n << "}";
-      }
-      else
-        f << "null";
-    }
-    else
-      f << "null";
-    f << "\n}\n";
-    insitu_velocity_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-  }
 
   if (insitu_svd_on_)
   {

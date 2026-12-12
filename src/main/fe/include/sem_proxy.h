@@ -122,7 +122,12 @@ class SEMproxy
   double t_init_s_ = 0.0;        
   double t_compute_s_ = 0.0;     
   double t_receivers_s_ = 0.0;    
-  double t_run_s_ = 0.0;         
+  double t_run_s_ = 0.0;    
+
+  std::vector<float> speed_peak_abs_;
+  float speed_rel_ = 0.05f;
+  double speed_c_ = -1.0, speed_t0_ = 0.0, speed_r2_ = 0.0;
+  double t_speed_s_ = 0.0;     
 
   bool is_sismos_ = false;
   std::string sismo_folder_ = "sismos";
@@ -177,20 +182,17 @@ class SEMproxy
   bool insitu_var_on_ = false;
   bool insitu_field_on_ = false; 
   bool insitu_any_ = false;      
-  bool insitu_velocity_on_ = false;
   bool insitu_svd_on_ = false;
   bool insitu_maps_on_ = false;
   int insitu_kmeans_k_ = 0;
   double insitu_arrival_rel_ = 1e-3;
-  double insitu_r_free_ = 0.0;      
   double insitu_global_max_ = 0.0; 
   int insitu_last_it_ = 0;
-  insitu::Ols insitu_ols_snap_;
   std::unique_ptr<insitu::SismoGram> insitu_gram_;
 #ifdef USE_KOKKOS
   std::unique_ptr<insitu::NodeMaps> insitu_maps_;
 #endif
-  double insitu_argmax_s_ = 0.0, insitu_maps_s_ = 0.0, insitu_velocity_s_ = 0.0;
+  double insitu_argmax_s_ = 0.0, insitu_maps_s_ = 0.0;
   double insitu_kmeans_s_ = 0.0, insitu_svd_s_ = 0.0;
   std::vector<double> insitu_var_offsets_;
   struct VarRow
