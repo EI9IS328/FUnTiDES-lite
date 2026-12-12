@@ -265,11 +265,12 @@ snapshots/
 sismos/
 slices/
 insitu/
+stats/
 logs/
 metrics/
 bench_out_*/
 bench_results/
-# Champs de --stats écrits dans le dossier courant
+# Champs de --stats (anciens runs : écrits dans le dossier courant)
 *_field.bin
 *~
 compile_commands.json

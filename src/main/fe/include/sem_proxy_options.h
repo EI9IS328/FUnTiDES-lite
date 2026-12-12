@@ -33,6 +33,7 @@ class SemProxyOptions
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
   bool stats = false;
+  std::string stats_folder = "stats";
   bool slice = false;
   std::string slice_axis = "z";  
   float slice_coord = -1.f;       
@@ -140,6 +141,8 @@ class SemProxyOptions
         "Iterations between two updates of the --stats fields "
         "(0 = same as --snap-interval; 1 = every time step)",
         cxxopts::value<int>(o.stats_interval))(
+        "stats-folder", "Output folder of the --stats fields (default = stats)",
+        cxxopts::value<std::string>(o.stats_folder))(
         "slice",
         "Save one plane (slice) of the pressure field every "
         "--slice-interval iterations, extracted on the device",

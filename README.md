@@ -129,6 +129,7 @@ signaler dans les mesures.
 | `--slice-folder D` | dossier des slices (défaut `slices`) |
 | `--stats` | champs nœud par nœud min / max / moyenne / médiane (`*_field.bin`) |
 | `--stats-interval N` | itérations entre deux mises à jour (0 = `--snap-interval`) |
+| `--stats-folder D` | dossier des champs `--stats` (défaut `stats`) |
 
 Formats : float32 brut sans en-tête ; les formes et les coordonnées sont dans
 `snapshots_meta.json`, `nodes.bin` et `sismos_meta.json`.
@@ -175,7 +176,7 @@ dans le JSON qui accompagne chaque dossier.
 | `slices/slice_indices.bin` | `--slice` | int32 | (nœuds du plan,) | indice de chaque nœud du plan dans un snapshot |
 | `slices/slice_coords.bin` | `--slice` | float32 | (nœuds du plan, 3) | coordonnées des nœuds du plan |
 | `slices/slice_meta.json` | `--slice` | JSON | | `axis`, `coord_requested`, `coord_actual`, `slice_nodes`, `snapshot_nodes`, `slice_pattern`, `slice_interval`, `dt`, `num_iterations`, maillage |
-| `pnMaxs_field.bin`, `pnMins_field.bin`, `pnMeans_field.bin`, `pnMedians_field.bin` | `--stats` | float32 | (nœuds,) | max, min, moyenne, médiane approchée par nœud ; écrits dans le dossier courant |
+| `stats/pnMaxs_field.bin`, `pnMins_field.bin`, `pnMeans_field.bin`, `pnMedians_field.bin` | `--stats` | float32 | (nœuds,) | max, min, moyenne (sommée en double), médiane approchée, par nœud |
 | `insitu/insitu_snapshot_stats.csv` | `--insitu-stats` | CSV | 1 ligne par analyse | `iteration,time_s,min,max,mean,var,skew,kurt_excess,energy,rms,max_abs,n_zero,min_nonzero_abs` |
 | `insitu/insitu_sismo_stats.csv` | `--insitu-stats` | CSV | 1 ligne par récepteur | `receiver,x,y,z,distance`, mêmes statistiques, `peak_abs,t_peak,energy_dt` |
 | `insitu/insitu_pod.json` | `--insitu-pod-rank` | JSON | | `rank`, `max_rank`, `sigma`, `total_energy`, `truncated_energy`, `snapshots_fed`, `interval_iterations`, `dt`, `n_nodes` |
@@ -260,11 +261,11 @@ que `adhoc_ml.py`, sinon il écrase les résultats dont `compare_insitu.py` a be
 ```sh
 python3 analysis/compare_insitu.py --insitu-dir insitu --adhoc-dir analyse_adhoc \
         --snap-dir snapshots --interval <snap-interval>     # -> insitu/insitu_vs_adhoc.json
-python3 analysis/compare_stats.py --snap-dir snapshots --stats-dir .     # champs --stats
+python3 analysis/compare_stats.py --snap-dir snapshots --stats-dir stats   # champs --stats
 python3 analysis/plot_variance_compare.py \
         --adhoc analyse_adhoc/variance_compare_snapshots.csv \
         --insitu insitu/insitu_variance_compare.csv --out analyse_adhoc
-python3 analysis/pnMax.py pnMaxs_field.bin                   # aperçu d'un champ --stats
+python3 analysis/pnMax.py stats/pnMaxs_field.bin                   # aperçu d'un champ --stats
 ```
 
 **Visualisation (TP1, `visu/`)** : premiers scripts du TP1, gardés pour

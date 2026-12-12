@@ -161,7 +161,7 @@ def build_args(case, out, label, json_path, ctx, res, where):
     if case.slice > 0:
         a += ["--slice", "--slice-interval", str(case.slice), "--slice-folder", str(out / "slices")]
     if case.stats >= 0:
-        a += ["--stats=true", "--stats-interval", str(case.stats)]
+        a += ["--stats=true", "--stats-interval", str(case.stats), "--stats-folder", str(out / "stats")]
     else:
         a += ["--stats=false"]
     if case.nrcv > 0:
@@ -326,7 +326,7 @@ def run_case(case, rep, ctx, res, args):
     interval = case.k or case.snap or 10
     for tok in case.compare:
         if tok == "stats":
-            cmd_c = [PY, ANALYSIS / "compare_stats.py", "--snap-dir", out / "snap", "--stats-dir", out,
+            cmd_c = [PY, ANALYSIS / "compare_stats.py", "--snap-dir", out / "snap", "--stats-dir", out / "stats",
                      "--out", out / "cmp_stats", "--stats-interval", case.stats]
             rc, _ = run_py(cmd_c, out, log)
             j = read_json(out / "cmp_stats" / "compare_stats.json") if rc == 0 else None

@@ -31,6 +31,8 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   stats_interval_ = opt.stats_interval > 0 ? opt.stats_interval
                                            : opt.snap_interval;
   if (stats_interval_ <= 0) stats_interval_ = 10;
+  stats_folder_ = opt.stats_folder;
+  if (is_statistics_) std::filesystem::create_directories(stats_folder_);
   opt_implem_ = opt.implem;
   opt_method_ = opt.method;
   opt_mesh_ = opt.mesh;
@@ -368,12 +370,12 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
   printf("Wave-speed : %f\n", wave_speed);
   if (is_statistics_)
   {
-    saveField(pnMaxs, "pnMaxs_field.bin", "Max");
-    saveField(pnMins, "pnMins_field.bin", "Min");
+    saveField(pnMaxs, stats_folder_ + "/pnMaxs_field.bin", "Max");
+    saveField(pnMins, stats_folder_ + "/pnMins_field.bin", "Min");
     // pnMeans holds the sum of the samples: divide by their number
-    saveField(pnMeans, "pnMeans_field.bin", "Mean",
+    saveField(pnMeans, stats_folder_ + "/pnMeans_field.bin", "Mean",
               static_cast<float>(std::max(1, statistics_samples_)));
-    saveField(pnMedians, "pnMedians_field.bin", "Median");
+    saveField(pnMedians, stats_folder_ + "/pnMedians_field.bin", "Median");
   }
 
   t_run_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now() -
