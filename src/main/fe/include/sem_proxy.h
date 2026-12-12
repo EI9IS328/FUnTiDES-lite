@@ -249,9 +249,6 @@ class SEMproxy
   arrayReal pnMedians;
   float wave_speed = -1.0f;
   bool is_statistics_ = false;
-  double statistics_compute_seconds_ = 0.0;
-  double statistics_host_copy_seconds_ = 0.0;
-  double statistics_write_seconds_ = 0.0;
 
   void init_source();
   

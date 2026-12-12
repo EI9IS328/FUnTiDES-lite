@@ -33,7 +33,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   opt_implem_ = opt.implem;
   opt_method_ = opt.method;
   opt_mesh_ = opt.mesh;
-  ppm_time_interval = (is_ppm ? opt.ppm_time_interval : 0);
+  // ppm_time_interval = (is_ppm ? opt.ppm_time_interval : 0);
 
   const int order = opt.order;
   nb_elements_[0] = opt.ex;
@@ -181,13 +181,15 @@ void SEMproxy::run()
     startComputeTime = std::chrono::steady_clock::now();
     m_solver->computeOneStep(dt_, indexTimeSample, solverData);
 #ifdef USE_KOKKOS
-    Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
-                      // time is not charged to the next output
+Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
+// time is not charged to the next output
 #endif
+
+    totalComputeTime += std::chrono::steady_clock::now() - startComputeTime;
+    t_compute_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - startComputeTime).count();
 
     if (is_statistics_ && indexTimeSample % stats_interval_ == 0) {
       const auto statisticsStart = std::chrono::steady_clock::now();
-      const float median_step = 0.5f;
       const bool first = (statistics_samples_ == 0);
       statistics_samples_++;
       const int nbStatNodes = m_mesh->getNumberOfNodes();
@@ -200,6 +202,7 @@ void SEMproxy::run()
         const int col = i1;
         Kokkos::parallel_for("pressure_statistics", nbStatNodes,
                              KOKKOS_LAMBDA (const int i) {
+          const float median_step = 0.05 * (maxs(i, 0) - min(i, 0));
           const float current = pn(i, col);
           if (first || current > maxs(i, 0)) {
             maxs(i, 0) = current;
@@ -217,6 +220,7 @@ void SEMproxy::run()
         Kokkos::fence();
       #else
         for (int i = 0; i < nbStatNodes; i++) {
+          const float median_step = 0.05 * (maxs(i, 0) - min(i, 0));
           const float current = pnGlobal(i, i1);
           if (first || current > pnMaxs(i, 0)) {
             pnMaxs(i, 0) = current;
@@ -237,10 +241,6 @@ void SEMproxy::run()
     }
 
 
-    totalComputeTime += std::chrono::steady_clock::now() - startComputeTime;
-    t_compute_s_ += std::chrono::duration<double>(
-                        std::chrono::steady_clock::now() - startComputeTime)
-                        .count();
 
     startOutputTime = std::chrono::steady_clock::now();
 
