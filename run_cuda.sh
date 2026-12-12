@@ -36,9 +36,6 @@ tar -C ${SRC_DIR} \
     --exclude='./bench_out_*' \
     -cf - . | tar -C ${WORK_DIR} -xf -
 
-find ${WORK_DIR}/src -type f \( -name '*.h' -o -name '*.hpp' -o -name '*.cc' -o -name '*.cpp' \) \
-    -exec sed -i -E 's/([^:_a-zA-Z0-9])(fmin|fmax)\(/\1std::\2(/g' {} +
-
 mkdir -p ${WORK_DIR}/build && cd ${WORK_DIR}/build
 
 GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n 1 || true)

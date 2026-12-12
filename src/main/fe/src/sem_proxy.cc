@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cxxopts.hpp>
 #include <filesystem>
 #include <fstream>
@@ -30,6 +31,8 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   stats_interval_ = opt.stats_interval > 0 ? opt.stats_interval
                                            : opt.snap_interval;
   if (stats_interval_ <= 0) stats_interval_ = 10;
+  stats_folder_ = opt.stats_folder;
+  if (is_statistics_) std::filesystem::create_directories(stats_folder_);
   opt_implem_ = opt.implem;
   opt_method_ = opt.method;
   opt_mesh_ = opt.mesh;
@@ -127,7 +130,9 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     dt_ = opt.dt;
   }
   timemax_ = opt.timemax;
-  num_sample_ = timemax_ / dt_;
+  // Round to the nearest integer: 1.5f / 0.001f = 1499.9999 in float,
+  // so a plain int conversion would drop the last time step.
+  num_sample_ = static_cast<int>(std::lround(timemax_ / dt_));
 
   m_solver = SolverFactory::createSolver(methodType, implemType, meshType,
                                          modelLocation, physicType, order);
@@ -233,10 +238,24 @@ void SEMproxy::run()
       saveSnapshot(indexTimeSample);
 
     if (is_slices_ && indexTimeSample % slice_interval_ == 0)
+    {
+      saveSlice(indexTimeSample);
+    }
+
+    if (insitu_field_on_ && indexTimeSample % insitu_interval_ == 0)
+    {
+      insituField(indexTimeSample);
+    }
+
+    if (is_slices_ && indexTimeSample % slice_interval_ == 0)
       saveSlice(indexTimeSample);
 
     // ---- Pression aux récepteurs ----
     const int order = m_mesh->getOrder();
+    // computeOneStep() writes the new field p(n+1) into column i1; column i2
+    // still holds p(n). Read i1, like the snapshots, slices and stats, so that
+    // sample indexTimeSample of a sismogram and snapshot_<indexTimeSample> are
+    // the same time step.
     const auto startReceivers = std::chrono::steady_clock::now();
     for (int r = 0; r < static_cast<int>(rcv_coords_.size()); r++)
     {
@@ -249,7 +268,7 @@ void SEMproxy::run()
             int globalNodeOnElement =
                 i + j * (order + 1) + k * (order + 1) * (order + 1);
             varnp1 +=
-                pnGlobal(nodeIdx, i2) * rhsWeightsRcv(r, globalNodeOnElement);
+                pnGlobal(nodeIdx, i1) * rhsWeightsRcv(r, globalNodeOnElement);
           }
       pnAtReceiver(r, indexTimeSample) = varnp1;
       if (insitu_stats_on_)
@@ -336,10 +355,12 @@ void SEMproxy::run()
 
   if (is_statistics_)
   {
-    saveMaxField();
-    saveMinField();
-    saveMeanField();
-    saveMedianField();
+    saveField(pnMaxs, stats_folder_ + "/pnMaxs_field.bin", "Max");
+    saveField(pnMins, stats_folder_ + "/pnMins_field.bin", "Min");
+    // pnMeans holds the sum of the samples: divide by their number
+    saveField(pnMeans, stats_folder_ + "/pnMeans_field.bin", "Mean",
+              static_cast<float>(std::max(1, statistics_samples_)));
+    saveField(pnMedians, stats_folder_ + "/pnMedians_field.bin", "Median");
   }
 
   t_run_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now() -
@@ -413,7 +434,7 @@ void SEMproxy::init_arrays()
   {
     pnMaxs = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMaxs");
     pnMins = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMins");
-    pnMeans = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMeans");
+    pnMeans = allocateArray2D<arrayDouble>(m_mesh->getNumberOfNodes(), 1, "pnMeans");
     pnMedians = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMedians");
   }
 }
@@ -1188,133 +1209,35 @@ void SEMproxy::saveSnapshot(int indexTimeSample)
       std::chrono::steady_clock::now() - writeStart).count();
 }
 
-void SEMproxy::saveMaxField()
+template <class Field>
+void SEMproxy::saveField(const Field& field, const std::string& filename,
+                         const std::string& label, float divisor)
 {
-  const auto start = std::chrono::steady_clock::now();
 #ifdef USE_KOKKOS
-  Kokkos::fence();  
+  Kokkos::fence();
 #endif
 
   const int nbNodes = m_mesh->getNumberOfNodes();
-  std::vector<float> max_buffer(nbNodes);
+  std::vector<float> buffer(nbNodes);
   const auto copyStart = std::chrono::steady_clock::now();
-  for (int n = 0; n < nbNodes; n++) 
+  for (int n = 0; n < nbNodes; n++)
   {
-    max_buffer[n] = pnMaxs(n, 0);
+    buffer[n] = static_cast<float>(field(n, 0) / divisor);
   }
   statistics_host_copy_seconds_ += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - copyStart).count();
 
-  std::string filename = "pnMaxs_field.bin";
   const auto writeStart = std::chrono::steady_clock::now();
   std::ofstream f(filename, std::ios::binary);
   if (!f) throw std::runtime_error("Cannot write " + filename);
-  
-  f.write(reinterpret_cast<const char*>(max_buffer.data()),
-          max_buffer.size() * sizeof(float));
+  f.write(reinterpret_cast<const char*>(buffer.data()),
+          buffer.size() * sizeof(float));
   f.close();
   statistics_write_seconds_ += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - writeStart).count();
 
-  std::cout << "---- Max Field           : 1 file, " 
-            << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
-}
-
-void SEMproxy::saveMinField()
-{
-  const auto start = std::chrono::steady_clock::now();
-#ifdef USE_KOKKOS
-  Kokkos::fence(); 
-#endif
-
-  const int nbNodes = m_mesh->getNumberOfNodes();
-  std::vector<float> max_buffer(nbNodes);
-  const auto copyStart = std::chrono::steady_clock::now();
-  for (int n = 0; n < nbNodes; n++) 
-  {
-    max_buffer[n] = pnMins(n, 0);
-  }
-  statistics_host_copy_seconds_ += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - copyStart).count();
-
-  std::string filename = "pnMins_field.bin";
-  const auto writeStart = std::chrono::steady_clock::now();
-  std::ofstream f(filename, std::ios::binary);
-  if (!f) throw std::runtime_error("Cannot write " + filename);
-  
-  f.write(reinterpret_cast<const char*>(max_buffer.data()),
-          max_buffer.size() * sizeof(float));
-  f.close();
-  statistics_write_seconds_ += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - writeStart).count();
-
-  std::cout << "---- Min Field           : 1 file, " 
-            << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
-}
-
-void SEMproxy::saveMeanField()
-{
-  const auto start = std::chrono::steady_clock::now();
-#ifdef USE_KOKKOS
-  Kokkos::fence(); 
-#endif
-
-  const int nbNodes = m_mesh->getNumberOfNodes();
-  std::vector<float> max_buffer(nbNodes);
-  const auto copyStart = std::chrono::steady_clock::now();
-  for (int n = 0; n < nbNodes; n++) 
-  {
-    max_buffer[n] = pnMeans(n, 0) /
-                    static_cast<float>(std::max(1, statistics_samples_));
-  }
-  statistics_host_copy_seconds_ += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - copyStart).count();
-
-  std::string filename = "pnMeans_field.bin";
-  const auto writeStart = std::chrono::steady_clock::now();
-  std::ofstream f(filename, std::ios::binary);
-  if (!f) throw std::runtime_error("Cannot write " + filename);
-  
-  f.write(reinterpret_cast<const char*>(max_buffer.data()),
-          max_buffer.size() * sizeof(float));
-  f.close();
-  statistics_write_seconds_ += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - writeStart).count();
-
-  std::cout << "---- Mean Field           : 1 file, " 
-            << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
-}
-
-void SEMproxy::saveMedianField()
-{
-  const auto start = std::chrono::steady_clock::now();
-#ifdef USE_KOKKOS
-  Kokkos::fence();  
-#endif
-
-  const int nbNodes = m_mesh->getNumberOfNodes();
-  std::vector<float> max_buffer(nbNodes);
-  const auto copyStart = std::chrono::steady_clock::now();
-  for (int n = 0; n < nbNodes; n++) 
-  {
-    max_buffer[n] = pnMedians(n, 0);
-  }
-  statistics_host_copy_seconds_ += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - copyStart).count();
-
-  std::string filename = "pnMedians_field.bin";
-  const auto writeStart = std::chrono::steady_clock::now();
-  std::ofstream f(filename, std::ios::binary);
-  if (!f) throw std::runtime_error("Cannot write " + filename);
-  
-  f.write(reinterpret_cast<const char*>(max_buffer.data()),
-          max_buffer.size() * sizeof(float));
-  f.close();
-  statistics_write_seconds_ += std::chrono::duration<double>(
-      std::chrono::steady_clock::now() - writeStart).count();
-
-  std::cout << "---- Median Field           : 1 file, " 
-            << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
+  std::cout << "---- " << label << " Field : 1 file, "
+            << buffer.size() * sizeof(float) << " bytes." << std::endl;
 }
 
 void SEMproxy::initSlices(const SemProxyOptions& opt)

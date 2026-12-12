@@ -29,10 +29,11 @@ class SemProxyOptions
   std::string receivers_file = "";         
   std::string sismo_folder = "sismos";  
 
-  bool snapshots = true;                       
+  bool snapshots = false;                      
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
   bool stats = false;
+  std::string stats_folder = "stats";
   bool slice = false;
   std::string slice_axis = "z";  
   float slice_coord = -1.f;       
@@ -139,6 +140,8 @@ class SemProxyOptions
         "Iterations between two updates of the --stats fields "
         "(0 = same as --snap-interval; 1 = every time step)",
         cxxopts::value<int>(o.stats_interval))(
+        "stats-folder", "Output folder of the --stats fields (default = stats)",
+        cxxopts::value<std::string>(o.stats_folder))(
         "slice",
         "Save one plane (slice) of the pressure field every "
         "--slice-interval iterations, extracted on the device",
@@ -207,8 +210,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.metrics_file))(
         "metrics-csv", "Append the run metrics as one row of this CSV file",
         cxxopts::value<std::string>(o.metrics_csv))(
-        "run-label", "Free label stored in the metrics (e.g. benchmark case)");
-        // cxxopts::value<std::string>(o.run_label))(
+        "run-label", "Free label stored in the metrics (e.g. benchmark case)",
+        cxxopts::value<std::string>(o.run_label));
         // "ppm", "Calculate PPM imgs",
         // cxxopts::value<std::string>(o.ppm))(
         // "ppm_time_interval", "Time interval between the computation of 2 PPM imgs",

@@ -17,7 +17,7 @@ FIELDS = {"max": "pnMaxs_field.bin", "min": "pnMins_field.bin",
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--snap-dir", required=True)
-    ap.add_argument("--stats-dir", default=".", help="dossier où le programme a écrit pn*_field.bin")
+    ap.add_argument("--stats-dir", default="stats", help="dossier --stats-folder du run (pn*_field.bin)")
     ap.add_argument("--out", default=None, help="dossier de sortie (défaut : --stats-dir)")
     ap.add_argument("--stats-interval", type=int, default=0, help="intervalle in-situ (information)")
     ap.add_argument("--max-median-gb", type=float, default=2.0,
