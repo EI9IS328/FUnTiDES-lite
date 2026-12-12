@@ -271,6 +271,10 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
     // Save pressure at receiver
     const int order = m_mesh->getOrder();
 
+    // computeOneStep() writes the new field p(n+1) into column i1; column i2
+    // still holds p(n). Read i1, like the snapshots, slices and stats, so that
+    // sample indexTimeSample of a sismogram and snapshot_<indexTimeSample> are
+    // the same time step.
     const auto startReceivers = std::chrono::steady_clock::now();
     for (int r = 0; r < static_cast<int>(rcv_coords_.size()); r++)
     {
@@ -285,7 +289,7 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
             int globalNodeOnElement =
                 i + j * (order + 1) + k * (order + 1) * (order + 1);
             varnp1 +=
-                pnGlobal(nodeIdx, i2) * rhsWeightsRcv(r, globalNodeOnElement);
+                pnGlobal(nodeIdx, i1) * rhsWeightsRcv(r, globalNodeOnElement);
           }
         }
       }
