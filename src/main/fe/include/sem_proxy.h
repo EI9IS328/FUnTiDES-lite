@@ -20,6 +20,7 @@
 #include <variant>
 #include <vector>
 
+#include "insitu_analysis.h"
 #include "sem_proxy_options.h"
 
 /**
@@ -85,17 +86,25 @@ class SEMproxy
    */
   void saveSnapshot(int indexTimeSample);
 
+  /**
+   * @brief Save the slice (plane of nodes chosen by --slice-axis/--slice-coord)
+   * of the newest pressure field in <slice_folder>/slice_<iteration>.bin.
+   * Public on purpose: it contains a KOKKOS_LAMBDA, and nvcc refuses extended
+   * lambdas in private or protected member functions.
+   * Must be called before swap(i1, i2) in run().
+   * @param indexTimeSample iteration index, used in the file name
+   */
+  void saveSlice(int indexTimeSample);
+
  private:
-  // write nodes.bin (node coordinates) and snapshots_meta.json
+  void initSlices(const SemProxyOptions& opt);
+
   void initSnapshots(const SemProxyOptions& opt);
 
-  // fill rcv_coords_ from --receivers-file, or from --rcvx/--rcvy/--rcvz
   void loadReceivers(const SemProxyOptions& opt);
 
-  // write sismos.bin and sismos_meta.json (called at the end of run())
   void saveSismos();
 
-  // write the run metrics (JSON and/or CSV) at the end of run()
   void writeMetrics();
 
   void saveMaxField();
@@ -105,33 +114,28 @@ class SEMproxy
 
   void savePPM();
 
-  // metrics
   std::string metrics_file_;
   std::string metrics_csv_;
   std::string run_label_;
   std::string opt_implem_, opt_method_, opt_mesh_;
   std::chrono::steady_clock::time_point t_ctor_start_;
-  double t_init_s_ = 0.0;         // constructor: mesh, solver init, arrays
-  double t_compute_s_ = 0.0;      // sum of computeOneStep (device synchronised)
-  double t_receivers_s_ = 0.0;    // receiver extraction in the time loop
-  double t_run_s_ = 0.0;          // whole run(): compute + outputs
+  double t_init_s_ = 0.0;        
+  double t_compute_s_ = 0.0;     
+  double t_receivers_s_ = 0.0;    
+  double t_run_s_ = 0.0;         
 
-  // sismograms
   bool is_sismos_ = false;
   std::string sismo_folder_ = "sismos";
   double sismo_write_seconds_ = 0.0;
   int i1 = 0;
   int i2 = 1;
 
-  // proper to cartesian mesh
-  // or any structured mesh
   int nb_elements_[3] = {0};
   int nb_nodes_[3] = {0};
   std::array<float, 3> src_coord_ = {0};
   std::vector<std::array<float, 3>> rcv_coords_;
   float domain_size_[3] = {0};
 
-  // snapshots
   bool is_snapshots_ = false;
   int snap_time_interval_ = 10;
   std::string snap_folder_ = "snapshots";
@@ -140,15 +144,88 @@ class SEMproxy
   double snap_write_seconds_ = 0.0;   
   double snap_host_copy_seconds_ = 0.0;
   unsigned long long snap_bytes_ = 0; 
-  
-  // physics
+  double statistics_compute_seconds_ = 0.0;
+  double statistics_host_copy_seconds_ = 0.0;
+  double statistics_write_seconds_ = 0.0;
+  int stats_interval_ = 10;      
+  int statistics_samples_ = 0;    
+
+  bool is_slices_ = false;
+  int slice_interval_ = 10;
+  int slice_axis_ = 2;               
+  float slice_coord_actual_ = 0.f;  
+  std::string slice_folder_ = "slices";
+  int slice_nodes_ = 0;              
+  vectorInt slice_idx_;             
+  arrayReal slice_buf_;              
+  std::vector<float> slice_host_;
+  int slice_count_ = 0;
+  unsigned long long slice_bytes_ = 0;
+  double slice_extract_seconds_ = 0.0;   
+  double slice_host_copy_seconds_ = 0.0; 
+  double slice_write_seconds_ = 0.0;     
+
+  void initInsitu(const SemProxyOptions& opt);
+  void insituField(int indexTimeSample); 
+  void finishInsitu();                     
+  bool insitu_stats_on_ = false;
+  bool insitu_on_gpu_ = true;
+  int insitu_interval_ = 10;
+  std::string insitu_folder_ = "insitu";
+  bool insitu_modes_ = false;
+  int insitu_pod_rank_ = 0;  
+  bool insitu_var_on_ = false;
+  bool insitu_field_on_ = false; 
+  bool insitu_any_ = false;      
+  bool insitu_velocity_on_ = false;
+  bool insitu_svd_on_ = false;
+  bool insitu_maps_on_ = false;
+  int insitu_kmeans_k_ = 0;
+  double insitu_arrival_rel_ = 1e-3;
+  double insitu_r_free_ = 0.0;      
+  double insitu_global_max_ = 0.0; 
+  int insitu_last_it_ = 0;
+  insitu::Ols insitu_ols_snap_;
+  std::unique_ptr<insitu::SismoGram> insitu_gram_;
+#ifdef USE_KOKKOS
+  std::unique_ptr<insitu::NodeMaps> insitu_maps_;
+#endif
+  double insitu_argmax_s_ = 0.0, insitu_maps_s_ = 0.0, insitu_velocity_s_ = 0.0;
+  double insitu_kmeans_s_ = 0.0, insitu_svd_s_ = 0.0;
+  std::vector<double> insitu_var_offsets_;
+  struct VarRow
+  {
+    int iteration;
+    double offset, ref, naive, welford, chan;
+    double t_naive, t_welford, t_chan, t_moments, t_copy, t_ref;
+  };
+  std::vector<VarRow> insitu_var_rows_;
+  struct InsituRow
+  {
+    int iteration;
+    insitu::Moments m;
+  };
+  std::vector<InsituRow> insitu_rows_;
+  std::vector<insitu::SismoAccumulator> insitu_sismo_;
+  std::vector<float> insitu_host_buf_;
+#ifdef USE_KOKKOS
+  std::unique_ptr<insitu::StreamingPOD> insitu_pod_;
+#endif
+  int insitu_calls_ = 0;
+  double insitu_stats_s_ = 0.0;  
+  double insitu_copy_s_ = 0.0;    
+  double insitu_pod_s_ = 0.0;     
+  double insitu_sismo_s_ = 0.0;  
+  unsigned long long insitu_copy_bytes_ = 0;    
+  unsigned long long insitu_result_bytes_ = 0; 
+
   bool isElastic_;
-  
+
   // time parameters
   float dt_;
   float timemax_;
   int num_sample_;
-  // source parameters
+
   const int myNumberOfRHS = 1;
   const float f0 = 5.;
   const int sourceOrder = 2;
@@ -157,8 +234,7 @@ class SEMproxy
   std::shared_ptr<model::ModelApi<float, int>> m_mesh;
   std::unique_ptr<SEMSolverBase> m_solver;
   SolverUtils myUtils;
-  
-  // arrays
+
   arrayReal myRHSTerm;
   arrayReal pnGlobal;
   vectorInt rhsElement;
@@ -167,7 +243,6 @@ class SEMproxy
   arrayReal rhsWeightsRcv;
   arrayReal pnAtReceiver;
 
-  // statistics
   arrayReal pnMaxs;
   arrayReal pnMins;
   arrayReal pnMeans;
@@ -178,17 +253,9 @@ class SEMproxy
   double statistics_host_copy_seconds_ = 0.0;
   double statistics_write_seconds_ = 0.0;
 
-  // PPM
-  bool is_ppm = false;
-  int ppm_time_interval = 10;
-
-  // initialize source and RHS
   void init_source();
-
-  // allocate arrays and vectors
+  
   void init_arrays();
-
-  // private methods to pars argv options
   int getPhysic(string physicArg);
   SolverFactory::implemType getImplem(string implemArg);
   SolverFactory::methodType getMethod(string methodArg);

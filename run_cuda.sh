@@ -8,6 +8,7 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=32G
 
+# Analyses in-situ : EXTRA_ARGS="--insitu-stats --insitu-pod-rank 16 --insitu-modes --insitu-folder $PWD/insitu" sbatch run_cuda.sh
 EX=${EX:-100}
 EY=${EY:-50}
 EZ=${EZ:-50}
@@ -90,7 +91,8 @@ fi
     --receivers-file ${RCV_FILE} --sismo-folder ${SISMO_DIR} \
     --metrics-file ${METRICS_DIR}/run_${JOB}.json \
     --metrics-csv ${METRICS_DIR}/all.csv \
-    --run-label run_cuda
+    --run-label run_cuda \
+    ${EXTRA_ARGS:-}
 
 echo "Snapshots : ${SNAP_DIR}"
 echo "Sismos    : ${SISMO_DIR}"

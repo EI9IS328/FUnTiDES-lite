@@ -26,14 +26,25 @@ def load_runs(folder):
         if len(parts) != 3:
             continue  # pas un run de bench.sh
         m["scen"], m["cfg"], m["rep"] = parts
-        sync_path = path[:-5] + ".sync"
-        try:
-            m["sync_s"] = float(open(sync_path).read())
-        except (OSError, ValueError):
-            m["sync_s"] = 0.0
-        m["t_eff_s"] = m["t_run_s"] + m["sync_s"]
-        m["t_calc_s"] = m["t_run_s"] - m["t_snapshots_s"] - m["t_sismos_s"]
-        m["data_MB"] = m["total_bytes"] / 1e6
+        if "sync_s" not in m:            # ancien format : fichier .sync à côté du JSON
+            try:
+                m["sync_s"] = float(open(path[:-5] + ".sync").read())
+            except (OSError, ValueError):
+                m["sync_s"] = 0.0
+        g = lambda k: float(m.get(k, 0) or 0)
+        m["t_adhoc_wall_s"] = g("t_adhoc_wall_s")
+        m["t_eff_s"] = m["t_run_s"] + m["sync_s"] + m["t_adhoc_wall_s"]
+        m["t_stats_tot_s"] = g("t_stats_compute_s") + g("t_stats_copy_s") + g("t_stats_write_s")
+        m["t_insitu_tot_s"] = g("t_insitu_total_s")
+        m["t_slices_tot_s"] = g("t_slices_s")
+        m["t_calc_s"] = max(0.0, m["t_run_s"] - m["t_snapshots_s"] - m["t_sismos_s"]
+                            - m["t_slices_tot_s"] - m["t_stats_tot_s"] - m["t_insitu_tot_s"])
+        m["data_MB"] = (m["total_bytes"] + g("stats_bytes")) / 1e6
+        m["has_workflow"] = int(bool(m.get("stats") or m.get("slices") or m.get("insitu_stats")
+                                     or m.get("insitu_velocity") or m.get("insitu_sismo_svd")
+                                     or m.get("insitu_maps") or m.get("insitu_kmeans")
+                                     or m.get("insitu_var_compare") or m.get("insitu_pod_rank")
+                                     or m["t_adhoc_wall_s"] > 0))
         runs.append(m)
     return runs
 
@@ -56,7 +67,7 @@ def build_summary(runs):
     base_rows = {}
     for (scen, cfg), rows in groups.items():
         r0 = rows[0]
-        if r0["snapshots"] == 0 and r0["sismos"] == 0:
+        if r0["snapshots"] == 0 and r0["sismos"] == 0 and not r0["has_workflow"]:
             base_rows.setdefault((r0["ex"], r0["ey"], r0["ez"]), []).extend(rows)
     base = {k: stat(v, "t_eff_s") for k, v in base_rows.items()}
 
@@ -86,6 +97,36 @@ def build_summary(runs):
         else:
             s["overhead_pct"] = s["overhead_err"] = float("nan")
         s["peak_rss_MiB"] = stat(rows, "peak_rss_MiB")[0]
+        # décomposition du workflow (étapes 3 et 4)
+        mean = lambda k: float(np.mean([float(r.get(k, 0) or 0) for r in rows]))
+        s["solver"] = mean("t_calc_s")
+        s["outputs"] = mean("t_snapshots_s") + mean("t_sismos_s") + mean("t_slices_tot_s")
+        s["stats_in"] = mean("t_stats_tot_s")
+        s["insitu"] = mean("t_insitu_tot_s")
+        s["adhoc_read"] = mean("t_adhoc_read_s")
+        s["adhoc_comp"] = mean("t_adhoc_compute_s") + mean("t_adhoc_plot_s") + mean("t_adhoc_write_s")
+        s["adhoc_py"] = max(0.0, mean("t_adhoc_wall_s") - s["adhoc_read"] - s["adhoc_comp"])
+        s["bytes_read_MB"] = mean("adhoc_bytes_read") / 1e6
+        s["insitu_bus_MB"] = mean("insitu_bus_field_bytes") / 1e6
+        s["insitu_result_MB"] = mean("insitu_bus_result_bytes") / 1e6
+        s["order"] = int(r0.get("order", 0) or 0)
+        s["iterations"] = int(r0.get("iterations", 0) or 0)
+        s["stats_on"] = int(r0.get("stats", 0) or 0)
+        s["slices_on"] = int(r0.get("slices", 0) or 0)
+        s["slice_MB"] = mean("slice_bytes") / 1e6
+        s["adhoc_tokens"] = r0.get("case_adhoc", "")
+        s["insitu_tokens"] = r0.get("case_insitu", "")
+        n_units = (s["snapshot_files"] or int(mean("insitu_calls")) or int(mean("stats_samples"))
+                   or int(mean("slice_files")) or int(r0.get("receivers", 0) or 0))
+        s["n_units"] = n_units
+        s["unit_ms"] = 1e3 * max(0.0, s["t_eff"] - s["solver"]) / n_units if n_units else float("nan")
+        errs = {}
+        for r in rows:
+            for k, v in r.items():
+                if (k.startswith("err_") or k in ("kmeans_ari", "maps_tfirst_same")) and isinstance(v, (int, float)):
+                    errs.setdefault(k, []).append(float(v))
+        for k, v in errs.items():
+            s[k] = float(np.mean(v))
         summary.append(s)
 
     # ordre d'affichage : scénarios dans l'ordre habituel, lignes triées par
@@ -100,9 +141,31 @@ def build_summary(runs):
                                 if s["scenario"] == "mode" else 0))
     return summary
 
+RAW = ("mode", "interval", "rcv", "mesh", "dest")
+WORKFLOW = ("slices", "wf_stats", "wf_moments", "wf_ml", "wf_var", "wf_sismo", "precision")
+WF_TITLES = {
+    "slices": "Étape 3 : slice écrite pendant le run contre snapshot complet relu",
+    "wf_stats": "Étape 4 : max / min / moyenne / médiane par nœud (`--stats` contre `descriptive_statistics.py`)",
+    "wf_moments": "Étape 4 : moments et histogrammes (`--insitu-stats` contre `adhoc_histograms.py`)",
+    "wf_ml": "Étape 4 : POD, vitesse, cartes, k-means (in-situ contre `adhoc_ml.py`)",
+    "wf_var": "Étape 4 : variance, trois algorithmes (`--insitu-var-compare` contre `adhoc_variance.py`)",
+    "wf_sismo": "Étape 4 : sismogrammes (analyses in-situ contre `adhoc_sismos.py`)",
+    "precision": "Étape 4 : écart des statistiques selon l'intervalle des snapshots (in-situ à chaque pas contre ad-hoc)",
+}
+
+
+def split_cfg(cfg):
+    """'M_insitu_k10' -> ('M', 'insitu_k10') ; 'k25' -> ('', 'k25')."""
+    a, _, b = cfg.partition("_")
+    return (a, b) if b else ("", a)
+
+
 def write_csv(summary, path):
+    keys = []
+    for r in summary:
+        keys += [k for k in r if k not in keys]
     with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(summary[0].keys()))
+        w = csv.DictWriter(f, fieldnames=keys, restval="")
         w.writeheader()
         for s in summary:
             w.writerow({k: (f"{v:.6g}" if isinstance(v, float) else v) for k, v in s.items()})
@@ -132,6 +195,8 @@ def write_md(summary, path, folder):
              "surcoût = écart de `t_eff` avec le run sans sortie du même maillage.\n")
     scen_names = OrderedDict()
     for s in summary:
+        if s["scenario"] not in RAW:
+            continue
         scen_names.setdefault(s["scenario"], []).append(s)
     for scen, rows in scen_names.items():
         L.append(f"\n## Scénario « {scen} »\n")
@@ -152,6 +217,44 @@ def write_md(summary, path, folder):
                 f"| {s['data_MB']:.1f} | {s['eff_MBps']:.0f} | {noisy} |")
     L.append("\n*⚠ bruité : écart-type > 10 % de la moyenne. « ≈ bruit » : le surcoût est plus petit que l'écart-type, il n'est pas significatif (un surcoût négatif en est le signe) ; augmente REPS ou la durée simulée.*\n")
     open(path, "w").write("\n".join(L) + "\n")
+
+def write_workflow_md(summary, path):
+    L = ["\n# Workflow : ad-hoc contre in-situ\n",
+         "`t_eff` = `t_run` + `sync` + temps total des scripts Python. Décomposition : `solveur` = calcul "
+         "seul ; `sorties` = snapshots + sismos + slices écrits par le programme ; `in-situ` = analyses en "
+         "cours de run (statistiques, POD, SVD...) ; `lecture` / `analyse` = scripts ad-hoc (lecture disque ; "
+         "calcul, tracé, écriture) ; `python` = démarrage et imports. `coût/unité` = (`t_eff` − `solveur`) "
+         "par snapshot analysé (ou par slice, ou par pas). `×ad-hoc` = `t_eff` rapporté à la config `adhoc` "
+         "de la même taille (< 1 : l'in-situ gagne). Les colonnes d'erreur n'existent que pour les configs "
+         "avec comparaison.\n"]
+    for scen in WORKFLOW:
+        rows = [r for r in summary if r["scenario"] == scen]
+        if not rows:
+            continue
+        L.append(f"\n## {WF_TITLES[scen]}\n")
+        ref = {}
+        for r in rows:
+            size, var = split_cfg(r["config"])
+            if var in ("adhoc", "full"):
+                ref[size] = r["t_eff"]
+        errkeys = sorted({k for r in rows for k in r if k.startswith("err_") or k in ("kmeans_ari", "maps_tfirst_same")})
+        L.append("| config | maillage | n | solveur | sorties | in-situ | lecture | analyse | python | sync | **t_eff** | ×ad-hoc | coût/unité (ms) | stocké (Mo) | lu (Mo) |"
+                 + "".join(f" {k} |" for k in errkeys))
+        L.append("|" + "---|" * (15 + len(errkeys)))
+        for r in rows:
+            size, _ = split_cfg(r["config"])
+            ratio = f"{r['t_eff'] / ref[size]:.2f}" if ref.get(size) else "—"
+            errs = "".join(f" {r[k]:.3g} |" if k in r and r[k] != "" else " |" for k in errkeys)
+            L.append(f"| {r['config']} | {r['ex']}×{r['ey']}×{r['ez']} | {r['n']} | {r['solver']:.2f} "
+                     f"| {r['outputs']:.2f} | {r['insitu'] + r['stats_in']:.2f} | {r['adhoc_read']:.2f} "
+                     f"| {r['adhoc_comp']:.2f} | {r['adhoc_py']:.2f} | {r['sync']:.2f} "
+                     f"| **{r['t_eff']:.2f} ± {r['t_eff_std']:.2f}** | {ratio} | {r['unit_ms']:.1f} "
+                     f"| {r['data_MB']:.1f} | {r['bytes_read_MB']:.1f} |{errs}")
+    L.append("\n*Précision : `err_*` sont des écarts relatifs ou en σ (voir `compare_insitu.py`, `compare_stats.py`). "
+             "Sur CPU (build sans Kokkos), le champ de pression est nul : les temps sont corrects, les erreurs sont triviales.*\n")
+    with open(path, "a") as f:
+        f.write("\n".join(L) + "\n")
+
 
 def setup_matplotlib(show):
     import matplotlib
@@ -378,6 +481,95 @@ def fig_dest(plt, summary, out):
     plt.close(fig)
 
 
+def fig_workflow(plt, summary, out):
+    """Une barre empilée par config, une figure par scénario de workflow, taille la plus grande."""
+    scens = [sc for sc in ("wf_stats", "wf_moments", "wf_ml", "wf_var", "wf_sismo") if only(summary, sc)]
+    if not scens:
+        return
+    layers = [("solveur", "solver", BLUE), ("sorties", "outputs", ORANGE), ("in-situ", "insitu", AQUA),
+              ("stats in-situ", "stats_in", "#7a5bd1"), ("lecture", "adhoc_read", YELLOW),
+              ("analyse ad-hoc", "adhoc_comp", "#c2417f"), ("python", "adhoc_py", NEUTRAL), ("sync", "sync", "#b8b6ad")]
+    fig, axes = plt.subplots(1, len(scens), figsize=(4.2 * len(scens) + 1, 4.6), squeeze=False)
+    for ax, sc in zip(axes[0], scens):
+        rows = only(summary, sc)
+        sizes = sorted({split_cfg(r["config"])[0] for r in rows}, key=lambda z: max(r["nodes"] for r in rows if split_cfg(r["config"])[0] == z))
+        big = sizes[-1]
+        rows = [r for r in rows if split_cfg(r["config"])[0] == big and "both" not in r["config"]]
+        x = np.arange(len(rows))
+        bottom = np.zeros(len(rows))
+        for name, key, col in layers:
+            v = np.array([r[key] for r in rows])
+            if v.sum() > 0:
+                ax.bar(x, v, 0.6, bottom=bottom, color=col, edgecolor=SURFACE, linewidth=1.2, label=name)
+                bottom += v
+        for i, r in enumerate(rows):
+            ax.text(i, bottom[i], fmt_t(r["t_eff"]), ha="center", va="bottom", fontsize=8)
+        ax.set_xticks(x)
+        ax.set_xticklabels([split_cfg(r["config"])[1] for r in rows], rotation=25, ha="right")
+        ax.set_title(f"{sc[3:]} ({big}, {rows[0]['ex']}×{rows[0]['ey']}×{rows[0]['ez']})")
+        ax.set_ylim(0, bottom.max() * 1.15)
+        ax.grid(axis="x", visible=False)
+        if sc == scens[0]:
+            ax.set_ylabel("temps du workflow (s)")
+    h, l = {}, {}
+    for ax in axes[0]:
+        for hh, ll in zip(*ax.get_legend_handles_labels()):
+            h[ll] = hh
+    fig.legend(h.values(), h.keys(), loc="lower center", ncol=len(h), bbox_to_anchor=(0.5, -0.01))
+    fig.tight_layout(rect=(0, 0.07, 1, 1))
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
+def fig_slices(plt, summary, out):
+    rows = only(summary, "slices")
+    if not rows:
+        return
+    sizes = sorted({split_cfg(r["config"])[0] for r in rows},
+                   key=lambda z: max(r["nodes"] for r in rows if split_cfg(r["config"])[0] == z))
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.6, 4.0))
+    x = np.arange(len(sizes))
+    w = 0.38
+    def pick(size, var):
+        for r in rows:
+            if split_cfg(r["config"]) == (size, var):
+                return r
+    for off, var, lab, col in ((-w / 2, "full", "snapshot complet", ORANGE), (w / 2, "slice", "slice écrite", BLUE)):
+        rs = [pick(z, var) for z in sizes]
+        a1.bar(x + off, [r["t_eff"] if r else 0 for r in rs], w, color=col, edgecolor=SURFACE, label=lab)
+        a2.bar(x + off, [(r["bytes_read_MB"] if r else 0) for r in rs], w, color=col, edgecolor=SURFACE, label=lab)
+    for a, yl, t in ((a1, "temps du workflow (s)", "Temps total (run + sync + lecture)"),
+                     (a2, "données lues par le script (Mo)", "Volume relu pour tracer la même coupe")):
+        a.set_xticks(x); a.set_xticklabels(sizes); a.set_ylabel(yl); a.set_title(t)
+        a.grid(axis="x", visible=False)
+    a1.legend()
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
+def fig_precision(plt, summary, out):
+    rows = sorted(only(summary, "precision"), key=lambda r: r["snap_interval"])
+    keys = [("err_stats_max_rel", "max", BLUE), ("err_stats_min_rel", "min", ORANGE),
+            ("err_stats_mean_rel", "moyenne", AQUA), ("err_stats_median_rel", "médiane", "#7a5bd1")]
+    keys = [k for k in keys if any(k[0] in r and r[k[0]] != "" for r in rows)]
+    if not rows or not keys:
+        return
+    fig, ax = plt.subplots(figsize=(6.4, 4.0))
+    xs = [r["snap_interval"] for r in rows]
+    for key, lab, col in keys:
+        ax.plot(xs, [r.get(key, float("nan")) for r in rows], marker="o", color=col, label=lab,
+                markeredgecolor=SURFACE, markeredgewidth=1.5)
+    ax.set_xscale("log"); ax.set_xticks(xs); ax.set_xticklabels([str(x) for x in xs]); ax.minorticks_off()
+    ax.set_xlabel("intervalle des snapshots utilisés par l'ad-hoc (itérations)")
+    ax.set_ylabel("écart relatif à l'amplitude (in-situ chaque pas / ad-hoc)")
+    ax.set_title("Ce que l'ad-hoc perd en ne voyant qu'un pas sur K")
+    ax.legend()
+    fig.tight_layout()
+    fig.savefig(out, dpi=150)
+    plt.close(fig)
+
+
 # ----------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -400,6 +592,7 @@ def main():
     summary = build_summary(runs)
     write_csv(summary, os.path.join(out, "bench_summary.csv"))
     write_md(summary, os.path.join(out, "bench_summary.md"), a.folder)
+    write_workflow_md(summary, os.path.join(out, "bench_summary.md"))
 
     plt = setup_matplotlib(a.show)
     fig_mode(plt, summary, os.path.join(out, "fig_mode.png"))
@@ -407,6 +600,9 @@ def main():
     fig_rcv(plt, summary, os.path.join(out, "fig_rcv.png"))
     fig_mesh(plt, summary, os.path.join(out, "fig_mesh.png"))
     fig_dest(plt, summary, os.path.join(out, "fig_dest.png"))
+    fig_workflow(plt, summary, os.path.join(out, "fig_workflow.png"))
+    fig_slices(plt, summary, os.path.join(out, "fig_slices.png"))
+    fig_precision(plt, summary, os.path.join(out, "fig_precision.png"))
     if a.show:
         plt.show()
 
