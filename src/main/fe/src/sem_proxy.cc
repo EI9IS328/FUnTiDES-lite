@@ -174,91 +174,75 @@ void SEMproxy::run()
     startComputeTime = std::chrono::steady_clock::now();
     m_solver->computeOneStep(dt_, indexTimeSample, solverData);
 #ifdef USE_KOKKOS
-Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
-// time is not charged to the next output
+    Kokkos::fence();
 #endif
-
     totalComputeTime += std::chrono::steady_clock::now() - startComputeTime;
-    t_compute_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - startComputeTime).count();
+    t_compute_s_ += std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - startComputeTime)
+                        .count();
 
-    if (is_statistics_ && indexTimeSample % stats_interval_ == 0) {
+    // ---- B1 : stats in-situ, chrono séparé ----
+    if (is_statistics_ && indexTimeSample % stats_interval_ == 0)
+    {
       const auto statisticsStart = std::chrono::steady_clock::now();
       const bool first = (statistics_samples_ == 0);
       statistics_samples_++;
       const int nbStatNodes = m_mesh->getNumberOfNodes();
-      #ifdef USE_KOKKOS
-        const auto pn = pnGlobal;
-        const auto maxs = pnMaxs;
-        const auto mins = pnMins;
-        const auto means = pnMeans;
-        const auto medians = pnMedians;
-        const int col = i1;
-        Kokkos::parallel_for("pressure_statistics", nbStatNodes,
-                             KOKKOS_LAMBDA (const int i) {
-          const float median_step = 0.05 * (maxs(i, 0) - min(i, 0));
-          const float current = pn(i, col);
-          if (first || current > maxs(i, 0)) {
-            maxs(i, 0) = current;
-          }
-          if (first || current < mins(i, 0)) {
-            mins(i, 0) = current;
-          }
-          means(i, 0) += current;  
-          if (current > medians(i, 0)) {
-            medians(i, 0) += median_step;
-          } else if (current < medians(i, 0)) {
-            medians(i, 0) -= median_step;
-          }
-        });
-        Kokkos::fence();
-      #else
-        for (int i = 0; i < nbStatNodes; i++) {
-          const float median_step = 0.05 * (maxs(i, 0) - min(i, 0));
-          const float current = pnGlobal(i, i1);
-          if (first || current > pnMaxs(i, 0)) {
-            pnMaxs(i, 0) = current;
-          }
-          if (first || current < pnMins(i, 0)) {
-            pnMins(i, 0) = current;
-          }
-          pnMeans(i, 0) += current; 
-          if (current > pnMedians(i, 0)) {
-            pnMedians(i, 0) += median_step;
-          } else if (current < pnMedians(i, 0)) {
-            pnMedians(i, 0) -= median_step;
-          }
-        }
-      #endif
+#ifdef USE_KOKKOS
+      const auto pn = pnGlobal;
+      const auto maxs = pnMaxs;
+      const auto mins = pnMins;
+      const auto means = pnMeans;
+      const auto medians = pnMedians;
+      const int col = i1;
+      Kokkos::parallel_for(
+          "pressure_statistics", nbStatNodes, KOKKOS_LAMBDA(const int i) {
+            const float current = pn(i, col);
+            if (first || current > maxs(i, 0)) maxs(i, 0) = current;
+            if (first || current < mins(i, 0)) mins(i, 0) = current;
+            means(i, 0) += current;
+            // B2 : pas adapté à l'étendue locale, calculé après max/min
+            const float step = 0.05f * (maxs(i, 0) - mins(i, 0));
+            if (current > medians(i, 0))      medians(i, 0) += step;
+            else if (current < medians(i, 0)) medians(i, 0) -= step;
+          });
+      Kokkos::fence();
+#else
+      for (int i = 0; i < nbStatNodes; i++)
+      {
+        const float current = pnGlobal(i, i1);
+        if (first || current > pnMaxs(i, 0)) pnMaxs(i, 0) = current;
+        if (first || current < pnMins(i, 0)) pnMins(i, 0) = current;
+        pnMeans(i, 0) += current;
+        const float step = 0.05f * (pnMaxs(i, 0) - pnMins(i, 0));
+        if (current > pnMedians(i, 0))      pnMedians(i, 0) += step;
+        else if (current < pnMedians(i, 0)) pnMedians(i, 0) -= step;
+      }
+#endif
       statistics_compute_seconds_ += std::chrono::duration<double>(
           std::chrono::steady_clock::now() - statisticsStart).count();
     }
 
-
-
     startOutputTime = std::chrono::steady_clock::now();
 
     if (indexTimeSample % 50 == 0)
-    {
       m_solver->outputSolutionValues(indexTimeSample, i1, rhsElement[0],
                                      pnGlobal, "pnGlobal");
-    }
 
     if (is_snapshots_ && indexTimeSample % snap_time_interval_ == 0)
-    {
       saveSnapshot(indexTimeSample);
-    }
 
-    // Save pressure at receiver
+    if (is_slices_ && indexTimeSample % slice_interval_ == 0)
+      saveSlice(indexTimeSample);
+
+    // ---- Pression aux récepteurs ----
     const int order = m_mesh->getOrder();
-
     const auto startReceivers = std::chrono::steady_clock::now();
     for (int r = 0; r < static_cast<int>(rcv_coords_.size()); r++)
     {
       float varnp1 = 0.0;
       for (int i = 0; i < order + 1; i++)
-      {
         for (int j = 0; j < order + 1; j++)
-        {
           for (int k = 0; k < order + 1; k++)
           {
             int nodeIdx = m_mesh->globalNodeIndex(rhsElementRcv[r], i, j, k);
@@ -267,43 +251,43 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
             varnp1 +=
                 pnGlobal(nodeIdx, i2) * rhsWeightsRcv(r, globalNodeOnElement);
           }
-        }
-      }
-
       pnAtReceiver(r, indexTimeSample) = varnp1;
       if (insitu_stats_on_)
       {
-        const auto t0 = std::chrono::steady_clock::now();
+        const auto ts = std::chrono::steady_clock::now();
         insitu_sismo_[r].add(varnp1, indexTimeSample * dt_);
         insitu_sismo_s_ += std::chrono::duration<double>(
-                               std::chrono::steady_clock::now() - t0)
-                               .count();
+                               std::chrono::steady_clock::now() - ts).count();
       }
     }
     t_receivers_s_ += std::chrono::duration<double>(
                           std::chrono::steady_clock::now() - startReceivers)
                           .count();
 
-    const auto t0 = std::chrono::steady_clock::now();
-    const int nRcv = static_cast<int>(rcv_coords_.size());
-    if (static_cast<int>(speed_peak_abs_.size()) != nRcv)
-      speed_peak_abs_.assign(nRcv, 0.0f);
-    for (int r = 0; r < nRcv; r++)
+    // ---- B3 : vitesse in-situ, max |p| par récepteur en flux ----
     {
-      const float a = std::fabs(pnAtReceiver(r, indexTimeSample));
-      if (a > speed_peak_abs_[r]) speed_peak_abs_[r] = a;
+      const auto tsp = std::chrono::steady_clock::now();
+      const int nRcv = static_cast<int>(rcv_coords_.size());
+      if (static_cast<int>(speed_peak_abs_.size()) != nRcv)
+        speed_peak_abs_.assign(nRcv, 0.0f);
+      for (int r = 0; r < nRcv; r++)
+      {
+        const float a = std::fabs(pnAtReceiver(r, indexTimeSample));
+        if (a > speed_peak_abs_[r]) speed_peak_abs_[r] = a;
+      }
+      t_speed_s_ += std::chrono::duration<double>(
+                        std::chrono::steady_clock::now() - tsp).count();
     }
-    t_speed_s_ += std::chrono::duration<double>(
-                      std::chrono::steady_clock::now() - t0).count();
 
-    
     if (insitu_svd_on_)
     {
-      const auto t0 = std::chrono::steady_clock::now();
+      const auto tsv = std::chrono::steady_clock::now();
       std::vector<double> col(rcv_coords_.size());
-      for (size_t r = 0; r < col.size(); r++) col[r] = pnAtReceiver(r, indexTimeSample);
+      for (size_t r = 0; r < col.size(); r++)
+        col[r] = pnAtReceiver(r, indexTimeSample);
       insitu_gram_->add(col);
-      insitu_svd_s_ += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+      insitu_svd_s_ += std::chrono::duration<double>(
+                           std::chrono::steady_clock::now() - tsv).count();
     }
 
     swap(i1, i2);
@@ -314,39 +298,42 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
     totalOutputTime += std::chrono::steady_clock::now() - startOutputTime;
   }
 
-  const auto t0 = std::chrono::steady_clock::now();
-  double n = 0, sd = 0, st = 0, sdd = 0, sdt = 0, stt = 0;
-  for (size_t r = 0; r < rcv_coords_.size(); r++)
+  // ---- B3 : régression t = t0 + d/c ----
   {
-    if (speed_peak_abs_.empty() || speed_peak_abs_[r] <= 0.0f) continue;
-    const float thr = speed_rel_ * speed_peak_abs_[r];
-    int it = 0;
-    while (it < num_sample_ && std::fabs(pnAtReceiver(r, it)) <= thr) it++;
-    const double d = std::sqrt(std::pow(rcv_coords_[r][0] - src_coord_[0], 2) +
-                                std::pow(rcv_coords_[r][1] - src_coord_[1], 2) +
-                                std::pow(rcv_coords_[r][2] - src_coord_[2], 2));
-    const double t = it * static_cast<double>(dt_);
-    n += 1; sd += d; st += t; sdd += d * d; sdt += d * t; stt += t * t;
+    const auto tsp = std::chrono::steady_clock::now();
+    double n = 0, sd = 0, st = 0, sdd = 0, sdt = 0, stt = 0;
+    for (size_t r = 0; r < rcv_coords_.size(); r++)
+    {
+      if (speed_peak_abs_.empty() || speed_peak_abs_[r] <= 0.0f) continue;
+      const float thr = speed_rel_ * speed_peak_abs_[r];
+      int it = 0;
+      while (it < num_sample_ && std::fabs(pnAtReceiver(r, it)) <= thr) it++;
+      const double d = std::sqrt(std::pow(rcv_coords_[r][0] - src_coord_[0], 2) +
+                                 std::pow(rcv_coords_[r][1] - src_coord_[1], 2) +
+                                 std::pow(rcv_coords_[r][2] - src_coord_[2], 2));
+      const double t = it * static_cast<double>(dt_);
+      n += 1; sd += d; st += t; sdd += d * d; sdt += d * t; stt += t * t;
+    }
+    const double vd = n * sdd - sd * sd;
+    if (n >= 3 && vd > 0)
+    {
+      const double slope = (n * sdt - sd * st) / vd;  // = 1/c
+      speed_t0_ = (st - slope * sd) / n;
+      const double vt = n * stt - st * st;
+      speed_r2_ = vt > 0 ? (n * sdt - sd * st) * (n * sdt - sd * st) / (vd * vt) : 0.0;
+      if (slope > 0) speed_c_ = 1.0 / slope;
+    }
+    t_speed_s_ += std::chrono::duration<double>(
+                      std::chrono::steady_clock::now() - tsp).count();
+    std::cout << "---- In-situ speed : c = " << speed_c_ << " m/s (t0 = "
+              << speed_t0_ << " s, r2 = " << speed_r2_ << ", "
+              << static_cast<int>(n) << " receivers)" << std::endl;
   }
-  const double vd = n * sdd - sd * sd;
-  if (n >= 3 && vd > 0)
-  {
-    const double slope = (n * sdt - sd * st) / vd;   // = 1/c
-    speed_t0_ = (st - slope * sd) / n;
-    const double vt = n * stt - st * st;
-    speed_r2_ = vt > 0 ? (n * sdt - sd * st) * (n * sdt - sd * st) / (vd * vt) : 0.0;
-    if (slope > 0) speed_c_ = 1.0 / slope;
-  }
-  t_speed_s_ += std::chrono::duration<double>(
-                    std::chrono::steady_clock::now() - t0).count();
-  std::cout << "---- In-situ speed : c = " << speed_c_ << " m/s (t0 = "
-            << speed_t0_ << " s, r2 = " << speed_r2_ << ", "
-            << static_cast<int>(n) << " receivers)" << std::endl;
 
   if (is_sismos_) saveSismos();
   finishInsitu();
+  // B3 : ancien printf("Wave-speed ...") supprimé
 
-  printf("Wave-speed : %f\n", wave_speed);
   if (is_statistics_)
   {
     saveMaxField();
@@ -356,66 +343,52 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
   }
 
   t_run_s_ = std::chrono::duration<double>(std::chrono::steady_clock::now() -
-                                           runStart)
-                 .count();
+                                           runStart).count();
 
   float kerneltime_ms = time_point_cast<microseconds>(totalComputeTime)
-                            .time_since_epoch()
-                            .count();
+                            .time_since_epoch().count();
   float outputtime_ms =
       time_point_cast<microseconds>(totalOutputTime).time_since_epoch().count();
 
   cout << "------------------------------------------------ " << endl;
-  cout << "\n---- Elapsed Kernel Time : " << kerneltime_ms / 1E6 << " seconds."
-       << endl;
-  cout << "---- Elapsed Output Time : " << outputtime_ms / 1E6 << " seconds."
-       << endl;
+  cout << "\n---- Elapsed Kernel Time : " << kerneltime_ms / 1E6 << " seconds." << endl;
+  cout << "---- Elapsed Output Time : " << outputtime_ms / 1E6 << " seconds." << endl;
   if (is_sismos_)
-  {
-    cout << "---- Sismograms         : " << rcv_coords_.size()
-         << " receivers, " << rcv_coords_.size() * num_sample_ * sizeof(float)
-         << " bytes, " << sismo_write_seconds_ << " seconds." << endl;
-  }
+    cout << "---- Sismograms         : " << rcv_coords_.size() << " receivers, "
+         << rcv_coords_.size() * num_sample_ * sizeof(float) << " bytes, "
+         << sismo_write_seconds_ << " seconds." << endl;
   if (is_slices_)
-  {
     cout << "---- Slices              : " << slice_count_ << " files, "
          << slice_bytes_ << " bytes (" << slice_nodes_ << " nodes each), "
-         << slice_extract_seconds_ << " s extract, "
-         << slice_host_copy_seconds_ << " s copy, " << slice_write_seconds_
-         << " s write." << endl;
-  }
+         << slice_extract_seconds_ << " s extract, " << slice_host_copy_seconds_
+         << " s copy, " << slice_write_seconds_ << " s write." << endl;
   if (is_snapshots_)
-  {
     cout << "---- Snapshots           : " << snap_count_ << " files, "
-         << snap_bytes_ << " bytes, " << snap_write_seconds_ << " seconds."
-         << endl;
-  }
-  cout << "---- Snapshot Host Copy Time : " << snap_host_copy_seconds_
-       << " seconds." << endl;
-  cout << "---- Snapshot File Write Time : " << snap_write_seconds_
-       << " seconds." << endl;
-  cout << "---- In Situ Statistics Compute Time : "
-       << statistics_compute_seconds_ << " seconds." << endl;
-  cout << "---- In Situ Statistics Host Copy Time : "
-       << statistics_host_copy_seconds_ << " seconds." << endl;
-  cout << "---- In Situ Statistics File Write Time : "
-       << statistics_write_seconds_ << " seconds." << endl;
-
+         << snap_bytes_ << " bytes, " << snap_write_seconds_ << " seconds." << endl;
+  cout << "---- Snapshot Host Copy Time : " << snap_host_copy_seconds_ << " seconds." << endl;
+  cout << "---- Snapshot File Write Time : " << snap_write_seconds_ << " seconds." << endl;
+  cout << "---- In Situ Statistics Compute Time : " << statistics_compute_seconds_ << " seconds." << endl;
+  cout << "---- In Situ Statistics Host Copy Time : " << statistics_host_copy_seconds_ << " seconds." << endl;
+  cout << "---- In Situ Statistics File Write Time : " << statistics_write_seconds_ << " seconds." << endl;
   cout << "---- Snapshot Bytes : " << snap_bytes_ << endl;
   unsigned long long in_situ_b = 0;
-  if (is_statistics_) {
-      in_situ_b = static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 4 * sizeof(float);
-  }
+  if (is_statistics_)
+    in_situ_b = static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 4 * sizeof(float);
   cout << "---- In Situ Bytes : " << in_situ_b << endl;
   cout << "---- In Situ Statistics Samples : " << statistics_samples_ << endl;
-  
-  unsigned long long nodes_2d = (nb_elements_[0] * m_mesh->getOrder() + 1) * 
-                                (nb_elements_[1] * m_mesh->getOrder() + 1);
-  unsigned long long slice_bytes = snap_count_ * nodes_2d * sizeof(float);
-  cout << "---- Slice Bytes Total : " << slice_bytes << endl;
+
+  // ---- B5 : vrai volume des slices + équivalent en snapshots complets ----
+  if (is_slices_)
+  {
+    const unsigned long long full_equiv =
+        static_cast<unsigned long long>(slice_count_) *
+        m_mesh->getNumberOfNodes() * sizeof(float);
+    cout << "---- Slice Bytes Total : " << slice_bytes_
+         << " (full snapshots at the same steps: " << full_equiv << ", ratio "
+         << (slice_bytes_ ? double(full_equiv) / slice_bytes_ : 0.0) << "x)" << endl;
+  }
 
   cout << "------------------------------------------------ " << endl;
-
   writeMetrics();
 }
 
@@ -757,9 +730,6 @@ void SEMproxy::writeMetrics()
       is_statistics_ ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) *
                            4 * sizeof(float)
                      : 0ULL;
-  const unsigned long long nodes2d =
-      static_cast<unsigned long long>(nb_elements_[0] * m_mesh->getOrder() + 1) *
-      static_cast<unsigned long long>(nb_elements_[1] * m_mesh->getOrder() + 1);
   m.addInt("stats", is_statistics_ ? 1 : 0);
   m.addInt("stats_interval", is_statistics_ ? stats_interval_ : 0);
   m.addInt("stats_samples", statistics_samples_);
@@ -779,8 +749,8 @@ void SEMproxy::writeMetrics()
   m.addNum("t_slices_copy_s", slice_host_copy_seconds_);
   m.addNum("t_slices_write_s", slice_write_seconds_);
   m.addNum("t_slices_s", tSlice);
-  m.addInt("slice_bytes_theoretical",
-           static_cast<long long>(snap_count_ * nodes2d * sizeof(float)));
+  m.addInt("slice_full_equiv_bytes",
+           static_cast<long long>(slice_count_) * m_mesh->getNumberOfNodes() * static_cast<long long>(sizeof(float)));
 
   m.addInt("insitu_stats", insitu_stats_on_ ? 1 : 0);
   m.addInt("insitu_sismo_svd", insitu_svd_on_ ? 1 : 0);
