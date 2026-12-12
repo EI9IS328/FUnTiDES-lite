@@ -109,7 +109,8 @@ class SEMproxy
 
   // Copies a per-node statistics field (nodes x 1) to the host, divides it
   // by divisor and writes it as raw float32 to filename.
-  void saveField(const arrayReal& field, const std::string& filename,
+  template <class Field>
+  void saveField(const Field& field, const std::string& filename,
                  const std::string& label, float divisor = 1.0f);
 
   void savePPM();
@@ -245,7 +246,7 @@ class SEMproxy
 
   arrayReal pnMaxs;
   arrayReal pnMins;
-  arrayReal pnMeans;
+  arrayDouble pnMeans;  // sum of the samples, in double to keep precision
   arrayReal pnMedians;
   float wave_speed = -1.0f;
   bool is_statistics_ = false;

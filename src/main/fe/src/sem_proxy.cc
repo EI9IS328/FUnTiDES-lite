@@ -461,7 +461,7 @@ void SEMproxy::init_arrays()
   {
     pnMaxs = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMaxs");
     pnMins = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMins");
-    pnMeans = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMeans");
+    pnMeans = allocateArray2D<arrayDouble>(m_mesh->getNumberOfNodes(), 1, "pnMeans");
     pnMedians = allocateArray2D<arrayReal>(m_mesh->getNumberOfNodes(), 1, "pnMedians");
   }
 }
@@ -1306,7 +1306,8 @@ void SEMproxy::saveSnapshot(int indexTimeSample)
       std::chrono::steady_clock::now() - writeStart).count();
 }
 
-void SEMproxy::saveField(const arrayReal& field, const std::string& filename,
+template <class Field>
+void SEMproxy::saveField(const Field& field, const std::string& filename,
                          const std::string& label, float divisor)
 {
 #ifdef USE_KOKKOS
@@ -1318,7 +1319,7 @@ void SEMproxy::saveField(const arrayReal& field, const std::string& filename,
   const auto copyStart = std::chrono::steady_clock::now();
   for (int n = 0; n < nbNodes; n++)
   {
-    buffer[n] = field(n, 0) / divisor;
+    buffer[n] = static_cast<float>(field(n, 0) / divisor);
   }
   statistics_host_copy_seconds_ += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - copyStart).count();
