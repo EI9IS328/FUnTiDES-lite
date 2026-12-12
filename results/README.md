@@ -11,32 +11,29 @@ Un dossier par campagne de mesures, nommé `<date>_<job Slurm>` :
 ```
 results/
 └── 2026-12-12_123456/
-    ├── all.csv              une ligne par run (bench_stats.py)
+    ├── all.csv              une ligne par run
     ├── bench_config.json    tailles, scénarios, répétitions, durée simulée
-    ├── COMMIT               commit mesuré (git rev-parse --short HEAD)
-    └── report/              figures produites par bench_report.py
+    ├── bench_env.txt        nœud, CPU, GPU, commit mesuré
+    ├── COMMIT_ARCHIVE       commit du dépôt au moment de l'archivage
+    ├── runs/                métriques JSON de chaque run
+    └── report/              figures et tableaux de bench_report.py et bench_scalability.py
 ```
 
-## Configurations de référence
+Machine et configurations de référence : `bench/REFERENCE.md`.
 
-Plafrim, nœud `sirocco` (GPU, backend Kokkos CUDA). Maillages cubiques par défaut
-de `bench/bench_stats.py` : S = 40, M = 70, L = 100 éléments par direction,
-3 répétitions par cas. Garder les mêmes configurations et la même machine pour
-le TP1, le TP2 et le TP3.
+## Campagnes
 
-| Campagne | TP | Commit | Remarque |
-|----------|----|--------|----------|
-|          |    |        |          |
+| Dossier | TP | Commit mesuré | Remarque |
+|---------|----|---------------|----------|
+|         |    |               |          |
 
 ## Ajouter une campagne
 
 ```sh
-sbatch bench/bench.sh                         # écrit dans bench_results/<job>/
-D=results/$(date +%F)_<job>
-mkdir -p $D
-cp bench_results/<job>/all.csv bench_results/<job>/bench_config.json $D/
-cp -r bench_results/<job>/report $D/
-git rev-parse --short HEAD > $D/COMMIT
+sbatch bench/bench.sh                              # écrit dans bench_results/<job>/
+bench/archive_results.sh bench_results/<job>       # copie vers results/<date>_<job>/
+git add results/<date>_<job>
 ```
 
-Puis ajouter une ligne au tableau ci-dessus.
+Puis ajouter une ligne au tableau ci-dessus. Le script ne copie que les métriques,
+la configuration et les figures, jamais les snapshots ni les sismos.
