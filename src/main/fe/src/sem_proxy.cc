@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cxxopts.hpp>
 #include <filesystem>
 #include <fstream>
@@ -127,7 +128,9 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     dt_ = opt.dt;
   }
   timemax_ = opt.timemax;
-  num_sample_ = timemax_ / dt_;
+  // Round to the nearest integer: 1.5f / 0.001f = 1499.9999 in float,
+  // so a plain int conversion would drop the last time step.
+  num_sample_ = static_cast<int>(std::lround(timemax_ / dt_));
 
   m_solver = SolverFactory::createSolver(methodType, implemType, meshType,
                                          modelLocation, physicType, order);
