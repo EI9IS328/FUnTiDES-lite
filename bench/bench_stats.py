@@ -59,6 +59,10 @@ def parse_times(output, patterns):
             values[field] = float(match.group(1))
     return values
 
+def print_progress(message):
+    timestamp = datetime.now().strftime("%H:%M:%S")
+    print(f"[{timestamp}] {message}", flush=True)
+
 def run_proxy(command, work_dir):
     start = time.perf_counter()
     result = subprocess.run(
@@ -91,12 +95,15 @@ def run_case(args, semproxy, statistics_script, ex, repetition, mode):
         if snapshots_enabled:
             command.append(f"--snap-folder={snapshot_dir}")
 
+        print_progress("Starting semproxy...")
         proxy_times, proxy_wall = run_proxy(command, work_dir)
+        print_progress(f"semproxy finished ({proxy_wall:.1f} s).")
         stats_wall = 0.0
         ad_hoc_times = {field: 0.0 for field in AD_HOC_TIME_PATTERNS}
 
         # AD-HOC Analysis
         if snapshots_enabled:
+            print_progress("Starting ad-hoc snapshot analysis...")
             env = os.environ.copy()
             env["MPLBACKEND"] = "Agg"
             start = time.perf_counter()
@@ -107,10 +114,20 @@ def run_case(args, semproxy, statistics_script, ex, repetition, mode):
             stats_wall = time.perf_counter() - start
             if result.returncode == 0:
                 ad_hoc_times = parse_times(result.stdout, AD_HOC_TIME_PATTERNS)
+                print_progress(f"Ad-hoc analysis finished ({stats_wall:.1f} s).")
+            else:
+                output = result.stdout + result.stderr
+                print_progress(
+                    f"ERROR: ad-hoc analysis exited with code "
+                    f"{result.returncode} ({stats_wall:.1f} s)."
+                )
+                if output.strip():
+                    print("\n".join(output.splitlines()[-20:]), flush=True)
 
         # -- Calcul des Ecarts de Précision (Ecart de valeur) --
         ecart_valeur = 0.0
         if mode == "both":
+            print_progress("Calculating the precision difference...")
             try:
                 insitu_file = work_dir / "pnMaxs_field.bin"
                 if insitu_file.exists():
@@ -121,7 +138,10 @@ def run_case(args, semproxy, statistics_script, ex, repetition, mode):
                         adhoc_max = np.maximum(adhoc_max, snap_data)
                     ecart_valeur = float(np.abs(insitu_max - adhoc_max).max())
             except Exception as e:
-                print(f"Erreur de calcul ecart_valeur: {e}")
+                print(f"Error calculating the precision difference: {e}")
+            print_progress(
+                f"Precision difference calculated ({ecart_valeur:.3e})."
+            )
 
         # -- Mapping des Temps --
         tps_analyse_pur = proxy_times["in_situ_analysis_seconds"] + ad_hoc_times.get("ad_hoc_analysis_seconds", 0.0)
@@ -188,18 +208,36 @@ def main():
 
     # Ajout du mode "both" pour pouvoir calculer l'écart de précision
     modes = ("no_stats", "in_situ", "ad-hoc", "both")
-    
+    total_cases = args.repetitions * len(args.ex) * len(modes)
+    benchmark_start = time.perf_counter()
+    case_number = 0
+
     with output.open("w", newline="") as csv_file:
         writer = csv.DictWriter(csv_file, fieldnames=FIELDS)
         writer.writeheader()
         for repetition in range(1, args.repetitions + 1):
             for ex in args.ex:
                 for mode in modes:
+                    case_number += 1
+                    print_progress(
+                        f"[{case_number}/{total_cases}] Starting case "
+                        f"repetition={repetition}/{args.repetitions}, "
+                        f"ex={ex}, mode={mode}."
+                    )
                     row = run_case(args, semproxy, statistics_script, ex, repetition, mode)
                     writer.writerow(row)
                     csv_file.flush()
-                    print(f"ex={ex} mode={mode} TotalTime={row['tps_total']:.3f}s EcartVal={row['ecart_valeur_max']:.3e}", flush=True)
-    print(f"CSV written to {output}")
+                    elapsed = time.perf_counter() - benchmark_start
+                    remaining_cases = total_cases - case_number
+                    eta = elapsed / case_number * remaining_cases
+                    print_progress(
+                        f"[{case_number}/{total_cases}] Case finished: "
+                        f"ex={ex}, mode={mode}, "
+                        f"temps_total={row['tps_total']:.3f} s, "
+                        f"precision_difference={row['ecart_valeur_max']:.3e}. "
+                        f"Elapsed={elapsed:.1f} s, estimated remaining={eta:.1f} s."
+                    )
+    print_progress(f"Benchmark finished. CSV written to {output}")
 
 if __name__ == "__main__":
     main()

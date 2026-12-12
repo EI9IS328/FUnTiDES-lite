@@ -103,6 +103,8 @@ class SEMproxy
   void saveMeanField();
   void saveMedianField();
 
+  void savePPM();
+
   // metrics
   std::string metrics_file_;
   std::string metrics_csv_;
@@ -131,7 +133,6 @@ class SEMproxy
 
   // snapshots
   bool is_snapshots_ = false;
-  bool is_statistics_ = false;
   int snap_time_interval_ = 10;
   std::string snap_folder_ = "snapshots";
   std::vector<float> snap_buffer_;     
@@ -139,13 +140,10 @@ class SEMproxy
   double snap_write_seconds_ = 0.0;   
   double snap_host_copy_seconds_ = 0.0;
   unsigned long long snap_bytes_ = 0; 
-  double statistics_compute_seconds_ = 0.0;
-  double statistics_host_copy_seconds_ = 0.0;
-  double statistics_write_seconds_ = 0.0;
-
+  
   // physics
   bool isElastic_;
-
+  
   // time parameters
   float dt_;
   float timemax_;
@@ -159,7 +157,7 @@ class SEMproxy
   std::shared_ptr<model::ModelApi<float, int>> m_mesh;
   std::unique_ptr<SEMSolverBase> m_solver;
   SolverUtils myUtils;
-
+  
   // arrays
   arrayReal myRHSTerm;
   arrayReal pnGlobal;
@@ -175,7 +173,14 @@ class SEMproxy
   arrayReal pnMeans;
   arrayReal pnMedians;
   float wave_speed = -1.0f;
+  bool is_statistics_ = false;
+  double statistics_compute_seconds_ = 0.0;
+  double statistics_host_copy_seconds_ = 0.0;
+  double statistics_write_seconds_ = 0.0;
 
+  // PPM
+  bool is_ppm = false;
+  int ppm_time_interval = 10;
 
   // initialize source and RHS
   void init_source();

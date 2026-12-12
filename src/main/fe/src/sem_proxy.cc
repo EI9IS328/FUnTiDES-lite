@@ -27,9 +27,11 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   metrics_csv_ = opt.metrics_csv;
   run_label_ = opt.run_label;
   is_statistics_ = opt.stats;
+  is_ppm = opt.ppm;
   opt_implem_ = opt.implem;
   opt_method_ = opt.method;
   opt_mesh_ = opt.mesh;
+  ppm_time_interval = (is_ppm ? opt.ppm_time_interval : 0);
 
   const int order = opt.order;
   nb_elements_[0] = opt.ex;
@@ -248,6 +250,10 @@ void SEMproxy::run()
     if (is_snapshots_ && indexTimeSample % snap_time_interval_ == 0)
     {
       saveSnapshot(indexTimeSample);
+    }
+
+    if (is_ppm && indexTimeSample % ppm_time_interval == 0) {
+      savePPM();
     }
 
     // Save pressure at receiver
@@ -1024,4 +1030,8 @@ void SEMproxy::saveMedianField()
 
   std::cout << "---- Median Field           : 1 file, " 
             << max_buffer.size() * sizeof(float) << " bytes." << std::endl;
+}
+
+void SEMproxy::savePPM() {
+  
 }
