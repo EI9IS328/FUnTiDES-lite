@@ -29,7 +29,7 @@ class SemProxyOptions
   std::string receivers_file = "";         
   std::string sismo_folder = "sismos";  
 
-  bool snapshots = true;                       
+  bool snapshots = false;                      
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
   bool stats = false;
