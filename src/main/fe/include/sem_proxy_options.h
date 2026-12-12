@@ -212,8 +212,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.metrics_file))(
         "metrics-csv", "Append the run metrics as one row of this CSV file",
         cxxopts::value<std::string>(o.metrics_csv))(
-        "run-label", "Free label stored in the metrics (e.g. benchmark case)");
-        // cxxopts::value<std::string>(o.run_label))(
+        "run-label", "Free label stored in the metrics (e.g. benchmark case)",
+        cxxopts::value<std::string>(o.run_label));
         // "ppm", "Calculate PPM imgs",
         // cxxopts::value<std::string>(o.ppm))(
         // "ppm_time_interval", "Time interval between the computation of 2 PPM imgs",

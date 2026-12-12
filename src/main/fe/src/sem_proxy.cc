@@ -258,6 +258,16 @@ Kokkos::fence();  // kernels are asynchronous: wait, so that the compute
       saveSnapshot(indexTimeSample);
     }
 
+    if (is_slices_ && indexTimeSample % slice_interval_ == 0)
+    {
+      saveSlice(indexTimeSample);
+    }
+
+    if (insitu_field_on_ && indexTimeSample % insitu_interval_ == 0)
+    {
+      insituField(indexTimeSample);
+    }
+
     // Save pressure at receiver
     const int order = m_mesh->getOrder();
 
