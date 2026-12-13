@@ -1258,7 +1258,7 @@ void SEMproxy::saveField(const Field& field, const std::string& filename,
           buffer.size() * sizeof(float));
   f.close();
   if (snap_fsync_) {
-    const int fd = ::open(filename.srt().c_srt(), O_RDONLY);
+    const int fd = ::open(filename.c_str(), O_RDONLY);
     if (fd >= 0) {
       ::fsync(fd);
       ::close(fd);
