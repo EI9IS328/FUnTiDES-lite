@@ -1,6 +1,6 @@
 {
-  "executable": "../build/bin/semproxy",
-  "receivers": "../receivers.txt",
+  "executable": "../../build/bin/semproxy",
+  "receivers": "../../receivers.txt",
   "cases": [
     {"threads": 1, "ex": 20, "ey": 20, "ez": 20},
     {"threads": 2, "ex": 40, "ey": 20, "ez": 20},

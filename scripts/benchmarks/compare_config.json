@@ -1,6 +1,6 @@
 {
-  "executable": "../build/bin/semproxy",
-  "receivers": "../receivers.txt",
+  "executable": "../../build/bin/semproxy",
+  "receivers": "../../receivers.txt",
   "repetitions": 5,
   "precision_intervals": [1, 5, 10, 20, 50],
   "parameters": {

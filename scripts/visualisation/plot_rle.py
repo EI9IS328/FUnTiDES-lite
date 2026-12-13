@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Plot the RLE compression ratio of each snapshot over the simulation.
 
-Usage: python3 benchmarks/plot_rle.py [rle/rle_snapshots.csv] [-o rle_ratio.png]
+Usage: python3 scripts/visualisation/plot_rle.py [rle/rle_snapshots.csv] [-o rle_ratio.png]
 """
 import argparse
 import csv

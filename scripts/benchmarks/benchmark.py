@@ -13,6 +13,10 @@ import subprocess
 import sys
 
 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RESULTS_DIR = PROJECT_ROOT / "benchmarks" / "results"
+
+
 METRICS = {
     "total_seconds": ("simulation", "total_seconds"),
     "compute_seconds": ("simulation", "compute_seconds"),
@@ -186,7 +190,7 @@ def main():
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
-        output = config_path.parent / "results" / datetime.now().strftime("%Y%m%d-%H%M%S")
+        output = RESULTS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
         output.mkdir(parents=True, exist_ok=False)
         shutil.copyfile(config["receivers"], output / "receivers.txt")
         config["receivers"] = str(output / "receivers.txt")
@@ -194,7 +198,7 @@ def main():
         (output / "environment.json").write_text(
             json.dumps(environment(config["executable"]), indent=2) + "\n", encoding="utf-8"
         )
-        visualizer = str(Path(__file__).resolve().parents[1] / "visualize.py")
+        visualizer = str(Path(__file__).resolve().parents[1] / "visualisation" / "visualize.py")
         records = {case: [] for case in ("S", "M", "L")}
         for case in ("S", "M", "L"):
             size = config["sizes"][case]
