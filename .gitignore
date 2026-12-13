@@ -260,7 +260,18 @@ __marimo__/
 ####################################################################################
 
 *.swp
-*snapshot*
+# Sorties de la simulation (dossiers par défaut des options --*-folder)
+snapshots/
+sismos/
+slices/
+insitu/
+stats/
+logs/
+metrics/
+bench_out_*/
+bench_results/
+# Champs de --stats (anciens runs : écrits dans le dossier courant)
+*_field.bin
 *~
 compile_commands.json
 src/LvArra*
@@ -274,3 +285,9 @@ receiver.dat
 
 *.err
 benchmark_comparison.png
+
+# Résultats versionnés : jamais ignorés, même les .svg / .png
+!results/
+!results/**
+
+my_venv/

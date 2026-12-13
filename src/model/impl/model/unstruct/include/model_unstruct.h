@@ -3,6 +3,8 @@
 
 #include <model.h>
 
+#include <cmath>
+
 namespace model
 {
 template <typename FloatType, typename ScalarType>
@@ -522,7 +524,7 @@ class ModelUnstruct : public ModelApi<FloatType, ScalarType>
           FloatType dy = nodeCoord(node2, 1) - nodeCoord(node1, 1);
           FloatType dz = nodeCoord(node2, 2) - nodeCoord(node1, 2);
           FloatType spacing = sqrt(dx * dx + dy * dy + dz * dz);
-          minSpacing = fmin(minSpacing, spacing);
+          minSpacing = std::fmin(minSpacing, spacing);
         }
       }
     }
@@ -540,7 +542,7 @@ class ModelUnstruct : public ModelApi<FloatType, ScalarType>
           FloatType dy = nodeCoord(node2, 1) - nodeCoord(node1, 1);
           FloatType dz = nodeCoord(node2, 2) - nodeCoord(node1, 2);
           FloatType spacing = sqrt(dx * dx + dy * dy + dz * dz);
-          minSpacing = fmin(minSpacing, spacing);
+          minSpacing = std::fmin(minSpacing, spacing);
         }
       }
     }
@@ -558,7 +560,7 @@ class ModelUnstruct : public ModelApi<FloatType, ScalarType>
           FloatType dy = nodeCoord(node2, 1) - nodeCoord(node1, 1);
           FloatType dz = nodeCoord(node2, 2) - nodeCoord(node1, 2);
           FloatType spacing = sqrt(dx * dx + dy * dy + dz * dz);
-          minSpacing = fmin(minSpacing, spacing);
+          minSpacing = std::fmin(minSpacing, spacing);
         }
       }
     }

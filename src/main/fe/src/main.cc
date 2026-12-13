@@ -7,7 +7,9 @@
 #include "sem_proxy.h"
 #include "sem_proxy_options.h"
 
-time_point<system_clock> startInitTime;
+#include <chrono>
+
+std::chrono::steady_clock::time_point startInitTime;
 
 void compute(SEMproxy &semsim)
 {
@@ -16,7 +18,8 @@ void compute(SEMproxy &semsim)
   cout << "+================================= \n" << endl;
 
   // start timer
-  time_point<system_clock> startRunTime = system_clock::now();
+  std::chrono::steady_clock::time_point startRunTime =
+      std::chrono::steady_clock::now();
   semsim.run();
 
   cout << "\n+================================= " << endl;
@@ -25,17 +28,20 @@ void compute(SEMproxy &semsim)
 
   // print timing information
   cout << "Elapsed Initial Time : "
-       << (startRunTime - startInitTime).count() / 1E9 << " seconds." << endl;
+       << std::chrono::duration<double>(startRunTime - startInitTime).count()
+       << " seconds." << endl;
   cout << "Elapsed Compute Time : "
-       << (system_clock::now() - startRunTime).count() / 1E9 << " seconds."
-       << endl;
+       << std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                        startRunTime)
+              .count()
+       << " seconds." << endl;
 };
 
 void compute_loop(SEMproxy &semsim) { compute(semsim); }
 
 int main(int argc, char *argv[])
 {
-  startInitTime = system_clock::now();
+  startInitTime = std::chrono::steady_clock::now();
 
 #ifdef USE_KOKKOS
   setenv("OMP_PROC_BIND", "spread", 1);
@@ -85,7 +91,10 @@ int main(int argc, char *argv[])
 #endif
 
   cout << "Elapsed TotalExe Time : "
-       << (system_clock::now() - startInitTime).count() / 1E9 << " seconds.\n"
+       << std::chrono::duration<double>(std::chrono::steady_clock::now() -
+                                        startInitTime)
+              .count()
+       << " seconds.\n"
        << endl;
   return (0);
 }
