@@ -1,39 +1,20 @@
 import numpy as np
 import json
 import math
+import sys
+import os
 
-def speed(sismo_file):
-    data = np.fromfile(sismo_file, dtype=np.float32).reshape(3, 1499)[0:2,]
-
-    meta = json.load(open("../sismos/sismos_meta.json", "r"))
-    coords = meta["receivers"]
-    dt = meta["dt"]
-
-    source = [1000, 1000, 1000]
-
-    d = np.abs(math.dist(source, coords[0]) - math.dist(source, coords[1]))
-
-    i1, i2 = False, False
-    eps = 0.001
-
-    for i in range(len(data[0])):
-        if (data[0][i] > eps and i1 == False):
-            i1 = i
-        if (data[1][i] > eps and i2 == False):
-            i2 = i 
-        if (i1 and i2):
-            break 
-
-    delta_t = np.abs(i1-i2)*dt
-
-    v = d/delta_t
-
-    print(v, "m/s")
+def speed(sismo_file, source=(1010, 1010, 1010), rel=0.05):
+    meta = json.load(open(os.path.join(os.path.dirname(os.path.abspath(sismo_file)), "sismos_meta.json")))
+    data = np.fromfile(sismo_file, dtype=np.float32).reshape(meta["shape"])
+    d = np.array([math.dist(source, c) for c in meta["receivers"]])
+    a = np.abs(data)
+    t = np.argmax(a > rel * a.max(axis=1, keepdims=True), axis=1) * meta["dt"]
+    if len(np.unique(d.round(3))) < 3:
+        sys.exit(f"Il faut au moins 3 récepteurs à des distances différentes (ici {len(d)})")
+    slope, t0 = np.polyfit(d, t, 1)
+    print(f"c = {1 / slope:.1f} m/s, t0 = {t0:.4f} s ({len(d)} récepteurs)")
         
 
-
-
 if __name__  == "__main__":
-    file = "../sismos/sismos.bin"
-
-    speed(file)
+    speed(sys.argv[1])
