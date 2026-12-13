@@ -247,9 +247,6 @@ void SEMproxy::run()
       insituField(indexTimeSample);
     }
 
-    if (is_slices_ && indexTimeSample % slice_interval_ == 0)
-      saveSlice(indexTimeSample);
-
     // ---- Pression aux récepteurs ----
     const int order = m_mesh->getOrder();
     // computeOneStep() writes the new field p(n+1) into column i1; column i2
