@@ -42,6 +42,12 @@ struct SemProxyMetrics
   double sismogram_analysis_seconds = 0;
   double statistics_write_seconds = 0;
   double statistics_mb = 0;
+  int quantize_bits = 0;
+  bool quantized_rle = false;
+  int quantized_snapshot_count = 0;
+  double quantize_seconds = 0;
+  double quantized_rle_seconds = 0;
+  std::size_t quantized_snapshot_bytes = 0;
   bool rle = false;
   int rle_snapshot_count = 0;
   double rle_copy_seconds = 0, rle_encode_seconds = 0, rle_write_seconds = 0;
@@ -122,6 +128,9 @@ class SEMproxy
   void compressSismogramsRLE();
  private:
   void saveMesh();
+  void saveQuantizedSnapshot(int timestep, const arrayReal& pressure);
+  template <class Code>
+  void writeQuantizedSnapshot(int timestep, const arrayReal& pressure);
 
   SemProxyMetrics metrics_;
   bool is_in_situ_ = false;
@@ -146,6 +155,7 @@ class SEMproxy
   bool mesh_saved_ = false;
   int snap_time_interval_;
   std::string snap_folder_;
+  int quantize_bits_ = 0;
 
   bool rle_ = false;
   std::string rle_folder_;

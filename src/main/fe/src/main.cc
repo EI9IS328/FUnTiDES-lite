@@ -85,6 +85,13 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << metrics.rle_sismogram_write_seconds
            << ", \"sismogram_raw_mb\": " << metrics.rle_sismogram_raw_mb
            << ", \"sismogram_mb\": " << metrics.rle_sismogram_mb << "}";
+  if (metrics.quantize_bits != 0)
+    output << ",\n  \"quantization\": {\"bits\": " << metrics.quantize_bits
+           << ", \"rle\": " << (metrics.quantized_rle ? "true" : "false")
+           << ", \"snapshot_count\": " << metrics.quantized_snapshot_count
+           << ", \"quantize_seconds\": " << metrics.quantize_seconds
+           << ", \"rle_encode_seconds\": " << metrics.quantized_rle_seconds
+           << ", \"snapshot_bytes\": " << metrics.quantized_snapshot_bytes << "}";
   output << "\n}\n";
   output.close();
   if (!output) throw std::runtime_error("Cannot write metrics.json");

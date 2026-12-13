@@ -263,7 +263,53 @@ Les trois panneaux partagent une barre de couleurs, symétrique autour de zéro,
 fixée par la pression absolue maximale des trois coupes choisies. Les pressions
 ne sont pas normalisées séparément. Aucune interpolation des pressions n'est
 effectuée. `--output` accepte SVG, PNG ou PDF. Ce script ne modifie ni les
-statistiques ni `metrics.json`. Aucun nouvel histogramme n'est ajouté.
+statistiques ni `metrics.json`. Les histogrammes utilisent l'outil distinct
+décrit ci-dessous.
+
+## Histogrammes de pression à plusieurs instants
+
+Le script ad-hoc utilise toutes les pressions des champs 3D sélectionnés, avec
+un poids identique par nœud. Il ne se limite pas à une coupe. Depuis la racine :
+
+```sh
+python3 scripts/visualisation/pressure_histogram.py snapshots \
+  --steps 600 900 1200 --dt 0.0005 --bins rice \
+  --output figures/pressure_histogram.png
+```
+
+Les indices doivent exister, être distincts et croissants ; `--dt` doit être
+celui de la simulation. Chaque instant possède sa propre distribution. Les
+classes uniformes en pression sont communes aux distributions : leurs bornes
+couvrent le minimum et le maximum de tous les champs sélectionnés.
+
+`--bins rice` (défaut) choisit `ceil(2*n^(1/3))` classes, où `n` est le nombre
+total de valeurs des champs sélectionnés. Pour trois champs de 64 481 201
+nœuds, cela donne 1 157 classes. La règle dépend uniquement de l'effectif ;
+elle ne garantit pas un découpage optimal pour un champ spatialement corrélé.
+`--bins 500` fixe directement 500 classes. Si tous les champs sont constants,
+Rice utilise une classe ; NumPy étend alors la plage de ±0,5 autour de la
+valeur constante pour éviter une largeur nulle.
+
+Le script lit le maillage une fois et chaque snapshot deux fois : pour établir
+la plage commune, puis pour compter. Il ne conserve qu'un champ de pression à
+la fois. La densité est `effectif / (nombre_de_nœuds * largeur_de_classe)`.
+Le comptage doit retrouver tous les nœuds et l'intégrale numérique est affichée
+dans le terminal, attendue à 1 aux arrondis flottants près.
+
+La figure superpose les histogrammes en escalier. L'axe des pressions est
+symlog, linéaire près de zéro avec un seuil égal à la plus petite largeur de
+classe. L'axe des densités est logarithmique. Les classes vides restent à zéro
+dans les données et ne sont pas tracées ; aucun pseudo-effectif n'est ajouté.
+La densité est calculée dans les unités de pression d'origine : avec ces axes
+transformés, une probabilité ne correspond pas directement à une aire à l'écran.
+
+`--output` accepte PNG, SVG ou PDF. Le JSON de même nom conserve la méthode,
+les bornes, effectifs, densités, intégrales, instants et paramètres d'affichage.
+Le script ne modifie ni la simulation ni `metrics.json`. Pour vérifier le calcul :
+
+```sh
+python3 -B -m unittest discover -s tests -p test_pressure_histogram.py -v
+```
 
 ## TP2: separate snapshot and sismogram comparisons
 
