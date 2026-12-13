@@ -668,9 +668,25 @@ void SEMproxy::writeMetrics()
   const double mega = 1e6;
   const double tSnap = snap_write_seconds_;
   const double tSismo = is_sismos_ ? sismo_write_seconds_ : 0.0;
-  const double tIo = tSnap + tSismo;
-  const double tSlice = slice_extract_seconds_ + slice_host_copy_seconds_ +
-                        slice_write_seconds_;
+  // t_io_s = file writes only, every output included
+  const double tIo =
+      tSnap + tSismo + slice_write_seconds_ + statistics_write_seconds_;
+  // device -> host copies made before writing or analysing on the host
+  const double tCopies = snap_host_copy_seconds_ + slice_host_copy_seconds_ +
+                         statistics_host_copy_seconds_;
+  // computations added to the simulation (insitu_copy_s_ is already counted
+  // inside insitu_stats_s_)
+  const double tInsitu = insitu_stats_s_ + insitu_pod_s_ + insitu_sismo_s_ +
+                         insitu_argmax_s_ + insitu_maps_s_ + insitu_kmeans_s_ +
+                         insitu_svd_s_;
+  // insitu_sismo_s_ is measured inside the receivers loop, so it is already
+  // part of t_receivers_s_: leave it out here to avoid counting it twice
+  const double tAnalysis = slice_extract_seconds_ +
+                           statistics_compute_seconds_ +
+                           (tInsitu - insitu_sismo_s_) + t_speed_s_;
+  // what no timer covers: progress prints, loop overhead, untimed diagnostics
+  const double tOther =
+      t_run_s_ - t_compute_s_ - t_receivers_s_ - tIo - tCopies - tAnalysis;
   const unsigned long long nodesBytes =
       is_snapshots_
           ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) * 3 *
@@ -682,6 +698,10 @@ void SEMproxy::writeMetrics()
                  : 0ULL;
   const unsigned long long totalBytes =
       snap_bytes_ + nodesBytes + sismoBytes + slice_bytes_;
+  const unsigned long long statsBytes =
+      is_statistics_ ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) *
+                           4 * sizeof(float)
+                     : 0ULL;
 
   RunMetrics m;
 
@@ -731,9 +751,9 @@ void SEMproxy::writeMetrics()
   m.addNum("t_sismos_s", tSismo);
   m.addNum("t_receivers_s", t_receivers_s_);
   m.addNum("t_io_s", tIo);
-  m.addNum("t_other_s",
-           t_run_s_ - t_compute_s_ - tIo - t_receivers_s_ -
-               tSlice); 
+  m.addNum("t_copies_s", tCopies);
+  m.addNum("t_analysis_s", tAnalysis);
+  m.addNum("t_other_s", tOther);
   m.addNum("io_fraction", t_run_s_ > 0 ? tIo / t_run_s_ : 0.0);
 
   m.addInt("snapshot_files", snap_count_);
@@ -742,13 +762,12 @@ void SEMproxy::writeMetrics()
   m.addInt("sismo_bytes", static_cast<long long>(sismoBytes));
   m.addInt("total_bytes", static_cast<long long>(totalBytes));
   m.addNum("snapshot_MBps", tSnap > 0 ? snap_bytes_ / mega / tSnap : 0.0);
-  m.addNum("io_MBps", tIo > 0 ? (snap_bytes_ + sismoBytes) / mega / tIo : 0.0);
+  m.addNum("io_MBps",
+           tIo > 0 ? (snap_bytes_ + sismoBytes + slice_bytes_ + statsBytes) /
+                         mega / tIo
+                   : 0.0);
   m.addNum("wave_speed_m_s", wave_speed);
 
-  const unsigned long long statsBytes =
-      is_statistics_ ? static_cast<unsigned long long>(m_mesh->getNumberOfNodes()) *
-                           4 * sizeof(float)
-                     : 0ULL;
   m.addInt("stats", is_statistics_ ? 1 : 0);
   m.addInt("stats_interval", is_statistics_ ? stats_interval_ : 0);
   m.addInt("stats_samples", statistics_samples_);
@@ -767,7 +786,8 @@ void SEMproxy::writeMetrics()
   m.addNum("t_slices_extract_s", slice_extract_seconds_);
   m.addNum("t_slices_copy_s", slice_host_copy_seconds_);
   m.addNum("t_slices_write_s", slice_write_seconds_);
-  m.addNum("t_slices_s", tSlice);
+  m.addNum("t_slices_s", slice_extract_seconds_ + slice_host_copy_seconds_ +
+                            slice_write_seconds_);
   m.addInt("slice_full_equiv_bytes",
            static_cast<long long>(slice_count_) * m_mesh->getNumberOfNodes() * static_cast<long long>(sizeof(float)));
 
@@ -788,8 +808,7 @@ void SEMproxy::writeMetrics()
   m.addNum("t_insitu_maps_s", insitu_maps_s_);
   m.addNum("t_insitu_kmeans_s", insitu_kmeans_s_);
   m.addNum("t_insitu_svd_s", insitu_svd_s_);
-  m.addNum("t_insitu_total_s", insitu_stats_s_ + insitu_pod_s_ + insitu_sismo_s_ +
-                                   insitu_argmax_s_ + insitu_maps_s_+ insitu_kmeans_s_ + insitu_svd_s_);
+  m.addNum("t_insitu_total_s", tInsitu);
   m.addInt("insitu_bus_field_bytes", static_cast<long long>(insitu_copy_bytes_));
   m.addInt("insitu_bus_result_bytes", static_cast<long long>(insitu_result_bytes_));
   m.addInt("insitu_pod_basis_bytes",
