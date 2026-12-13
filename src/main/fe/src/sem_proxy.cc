@@ -5,6 +5,7 @@
 #include <sem_solver_acoustic.h>
 #include <source_and_receiver_utils.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #include <algorithm>
 #include <chrono>
@@ -1153,6 +1154,7 @@ void SEMproxy::initSnapshots(const SemProxyOptions& opt)
   is_snapshots_ = opt.snapshots;
   snap_time_interval_ = opt.snap_interval;
   snap_folder_ = opt.snap_folder;
+  snap_fsync_ = opt.snap_fsync;
   if (!is_snapshots_) return;
 
   namespace fs = std::filesystem;
@@ -1205,7 +1207,12 @@ void SEMproxy::saveSnapshot(int indexTimeSample)
 
   const int nbNodes = m_mesh->getNumberOfNodes();
   const auto copyStart = std::chrono::steady_clock::now();
+#ifdef USE_KOKKOS
+  Kokkos::View<float*, Kokkos::HostSpace, Kokkos::MemoryTraits<Kokkos::Unmanaged>>host(snap_buffer_.data(), nbNodes);
+  Kokkos::deep_copy(host, Kokkos::subview(pnGlobal, Kokkos::ALL, i1));
+#else 
   for (int n = 0; n < nbNodes; n++) snap_buffer_[n] = pnGlobal(n, i1);
+#endif
   snap_host_copy_seconds_ += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - copyStart).count();
 
@@ -1250,6 +1257,13 @@ void SEMproxy::saveField(const Field& field, const std::string& filename,
   f.write(reinterpret_cast<const char*>(buffer.data()),
           buffer.size() * sizeof(float));
   f.close();
+  if (snap_fsync_) {
+    const int fd = ::open(filename.srt().c_srt(), O_RDONLY);
+    if (fd >= 0) {
+      ::fsync(fd);
+      ::close(fd);
+    }
+  }
   statistics_write_seconds_ += std::chrono::duration<double>(
       std::chrono::steady_clock::now() - writeStart).count();
 

@@ -29,6 +29,7 @@ class SemProxyOptions
   std::string receivers_file = "";         
   std::string sismo_folder = "sismos";  
 
+  bool snap_fsync = false;
   bool snapshots = false;                      
   int snap_interval = 10;                       
   std::string snap_folder = "snapshots";        
@@ -138,6 +139,8 @@ class SemProxyOptions
         "snap-interval",
         "Number of iterations between two snapshots (default = 10)",
         cxxopts::value<int>(o.snap_interval))(
+        "snap-fsync", "fsync each snapshot before stopping the write timer",
+        cxxopts::value<bool>(o.snap_fsync))(
         "snap-folder", "Output folder of the snapshots (default = snapshots)",
         cxxopts::value<std::string>(o.snap_folder))(
         "stats", "Calculate and save pressure field statistics",

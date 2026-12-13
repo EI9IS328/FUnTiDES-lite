@@ -145,6 +145,7 @@ class SEMproxy
   bool is_snapshots_ = false;
   int snap_time_interval_ = 10;
   std::string snap_folder_ = "snapshots";
+  bool snap_fsync_ = false;
   std::vector<float> snap_buffer_;     
   int snap_count_ = 0;                
   double snap_write_seconds_ = 0.0;   
