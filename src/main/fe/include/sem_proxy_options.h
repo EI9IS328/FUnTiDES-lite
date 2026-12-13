@@ -61,10 +61,13 @@ class SemProxyOptions
 
   void validate() const
   {
-    if ((snapshots || stats) && snap_interval <= 0)
+    if (snapshots && snap_interval <= 0)
       throw std::runtime_error("snap-interval must be > 0");
     if (stats_interval < 0)
       throw std::runtime_error("stats-interval must be >= 0");
+    // --stats only falls back on --snap-interval when --stats-interval is 0
+    if (stats && stats_interval == 0 && snap_interval <= 0)
+      throw std::runtime_error("stats-interval or snap-interval must be > 0");
     if (slice)
     {
       if (slice_axis != "x" && slice_axis != "y" && slice_axis != "z")
