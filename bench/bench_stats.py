@@ -151,7 +151,8 @@ def insitu_flags(case, out, where):
 def build_args(case, out, label, json_path, ctx, res, where):
     ex, ey, ez = case.mesh
     a = ["--ex", str(ex), "--ey", str(ey), "--ez", str(ez), "--timemax", str(ctx.timemax),
-         "--metrics-file", str(json_path), "--run-label", label]
+         "--metrics-file", str(json_path), "--run-label", label,
+         "--print-interval", "0"]
     a += [f"--snapshots={'true' if case.snap > 0 else 'false'}",
           "--snap-interval", str(case.snap or case.k or 10)]    
     if case.snap > 0:

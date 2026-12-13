@@ -39,6 +39,7 @@ class SemProxyOptions
   float slice_coord = -1.f;       
   int slice_interval = 0;          
   std::string slice_folder = "slices";
+  int print_interval = 50;  // 0 = no progress print
   int stats_interval = 0;                       
 
   bool insitu_stats = false;        
@@ -63,6 +64,8 @@ class SemProxyOptions
   {
     if (snapshots && snap_interval <= 0)
       throw std::runtime_error("snap-interval must be > 0");
+    if (print_interval < 0)
+      throw std::runtime_error("print-interval must be >= 0");
     if (stats_interval < 0)
       throw std::runtime_error("stats-interval must be >= 0");
     // --stats only falls back on --snap-interval when --stats-interval is 0
@@ -143,6 +146,10 @@ class SemProxyOptions
         "Iterations between two updates of the --stats fields "
         "(0 = same as --snap-interval; 1 = every time step)",
         cxxopts::value<int>(o.stats_interval))(
+        "print-interval",
+        "Iterations between two progress prints of the solution (0 = none; "
+        "use 0 for benchmarks)",
+        cxxopts::value<int>(o.print_interval))(
         "stats-folder", "Output folder of the --stats fields (default = stats)",
         cxxopts::value<std::string>(o.stats_folder))(
         "slice",

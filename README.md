@@ -159,6 +159,7 @@ Formats : float32 brut sans en-tête ; les formes et les coordonnées sont dans
 | `--metrics-file F` | temps (calcul, écriture, analyses) et volumes du run, en JSON |
 | `--metrics-csv F` | ajoute le run comme une ligne de ce CSV |
 | `--run-label L` | étiquette libre enregistrée dans les métriques |
+| `--print-interval N` | itérations entre deux affichages de la solution (défaut 50, 0 = aucun ; `bench_stats.py` passe 0) |
 
 ### Formats de sortie
 

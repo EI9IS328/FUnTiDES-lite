@@ -32,6 +32,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
                                            : opt.snap_interval;
   if (stats_interval_ <= 0) stats_interval_ = 10;
   stats_folder_ = opt.stats_folder;
+  print_interval_ = opt.print_interval;
   if (is_statistics_) std::filesystem::create_directories(stats_folder_);
   opt_implem_ = opt.implem;
   opt_method_ = opt.method;
@@ -230,7 +231,7 @@ void SEMproxy::run()
 
     startOutputTime = std::chrono::steady_clock::now();
 
-    if (indexTimeSample % 50 == 0)
+    if (print_interval_ > 0 && indexTimeSample % print_interval_ == 0)
       m_solver->outputSolutionValues(indexTimeSample, i1, rhsElement[0],
                                      pnGlobal, "pnGlobal");
 
