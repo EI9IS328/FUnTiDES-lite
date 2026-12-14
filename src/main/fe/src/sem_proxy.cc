@@ -7,6 +7,7 @@
 
 #include "sem_proxy.h"
 #include "pressure_statistics.h"
+#include "ppm_writer.h"
 
 #include <cartesian_struct_builder.h>
 #include <cartesian_unstruct_builder.h>
@@ -756,19 +757,18 @@ void SEMproxy::saveSlice(int timestep)
         slice_nodes_.push_back(node);
   }
 
-  const auto path = std::filesystem::path(snap_folder_) /
-    ("snapshot_" + std::to_string(timestep) + ".bin");
-  std::ofstream output(path, std::ios::binary);
-  if (!output) throw std::runtime_error("Cannot open slice file: " + path.string());
+  const int a0 = (slice_plane_ == "yz") ? 1 : 0;
+  const int a1 = (slice_plane_ == "xy") ? 1 : 2;
+
+  std::vector<SliceNode> nodes;
+  nodes.reserve(slice_nodes_.size());
   for (int node : slice_nodes_)
-  {
-    const std::int32_t nodeId = node;
-    const float values[4] = {m_mesh->nodeCoord(node, 0), m_mesh->nodeCoord(node, 1),
-                             m_mesh->nodeCoord(node, 2), pnGlobal(node, i1)};
-    output.write(reinterpret_cast<const char*>(&nodeId), sizeof(nodeId));
-    output.write(reinterpret_cast<const char*>(values), sizeof(values));
-  }
-  output.close();
-  if (!output) throw std::runtime_error("Cannot write slice file: " + path.string());
+    nodes.push_back({m_mesh->nodeCoord(node, a0),
+                     m_mesh->nodeCoord(node, a1),
+                     pnGlobal(node, i1)});
+
+  const auto path = std::filesystem::path(snap_folder_) /
+    ("slice_" + std::to_string(timestep) + ".ppm");
+  writeSlicePPM(path.string(), nodes, 512, 512);
   metrics_.snapshot_mb += static_cast<double>(std::filesystem::file_size(path)) / 1e6;
 }
