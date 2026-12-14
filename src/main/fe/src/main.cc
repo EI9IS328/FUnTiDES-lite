@@ -91,7 +91,9 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << ", \"snapshot_count\": " << metrics.quantized_snapshot_count
            << ", \"quantize_seconds\": " << metrics.quantize_seconds
            << ", \"rle_encode_seconds\": " << metrics.quantized_rle_seconds
-           << ", \"snapshot_bytes\": " << metrics.quantized_snapshot_bytes << "}";
+           << ", \"snapshot_bytes\": " << metrics.quantized_snapshot_bytes
+           << ", \"rle_adaptive\": " << (metrics.rle_adaptive ? "true" : "false")
+           << ", \"rle_used_count\": " << metrics.rle_used_count << "}";
   output << "\n}\n";
   output.close();
   if (!output) throw std::runtime_error("Cannot write metrics.json");

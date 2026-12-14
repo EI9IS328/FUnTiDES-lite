@@ -563,3 +563,32 @@ stockage ne grandissent pas proportionnellement aux threads. Les limites de
 mesure des caches et des E/S décrites pour le strong scaling s'appliquent aussi.
 Cette étude par agrandissement du domaine complète le modèle demandé à
 l'étape 5 du TP2, qui considère un raffinement à domaine physique fixe.
+
+## TP3 : compression sans perte RLE
+
+Options (snapshots, même cadence `--snap-time-interval` que les autres sorties) :
+
+| Commande | Effet |
+|---|---|
+| `--rle` | RLE sur les float32 bruts → `rle/snapshot_<pas>.rle`, `rle/rle_snapshots.csv` ; sismogrammes en ad-hoc → `rle/sismos.rle` |
+| `--quantize-bits 8\|16 --rle` | quantification puis RLE → `snaps/snapshot_<pas>.qbin` |
+| `--quantize-bits 8\|16 --rle --rle-adaptive` | pour chaque snapshot, RLE seulement s'il est plus petit que les codes bruts (drapeau `encoding` de l'en-tête `.qbin`) |
+
+Avec `--quantize-bits`, `snaps/quantized_snapshots.csv` donne pour chaque snapshot
+l'encodage retenu, la taille du fichier, le taux (float32 / fichier) et les temps.
+
+Étude hors ligne (taux par snapshot, ordres de parcours, différences, sismogrammes),
+à lancer dans le dossier d'une exécution ad-hoc avec `--is-snapshots` :
+
+```sh
+python3 scripts/benchmarks/rle_explore.py snaps --sismos sismos.bin
+```
+
+Campagne de coût sur S, M et L (temps avec/sans compression, volumes) :
+
+```sh
+bash scripts/benchmarks/run_tp3_rle.sh
+python3 scripts/benchmarks/summarize_tp3_rle.py
+```
+
+Tests unitaires du RLE : `clang++ -std=c++17 -O2 -Isrc/main/fe/include tests/test_rle.cpp -o test_rle && ./test_rle`.

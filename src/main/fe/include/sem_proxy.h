@@ -48,6 +48,8 @@ struct SemProxyMetrics
   double quantize_seconds = 0;
   double quantized_rle_seconds = 0;
   std::size_t quantized_snapshot_bytes = 0;
+  bool rle_adaptive = false;
+  int rle_used_count = 0;  // snapshots actually written with RLE
   bool rle = false;
   int rle_snapshot_count = 0;
   double rle_copy_seconds = 0, rle_encode_seconds = 0, rle_write_seconds = 0;
@@ -156,6 +158,7 @@ class SEMproxy
   int snap_time_interval_;
   std::string snap_folder_;
   int quantize_bits_ = 0;
+  bool rle_adaptive_ = false;
 
   bool rle_ = false;
   std::string rle_folder_;
