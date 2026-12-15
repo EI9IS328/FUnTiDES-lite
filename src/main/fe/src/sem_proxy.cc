@@ -6,6 +6,7 @@
 //************************************************************************
 
 #include "sem_proxy.h"
+#include <rle.h>
 #include "pressure_statistics.h"
 #include "ppm_writer.h"
 
@@ -20,6 +21,7 @@
 #include <variant>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 #include <filesystem>
 #include <fstream>
@@ -46,7 +48,9 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   extrema_backend_ = opt.extrema_backend;
   process_snapshots_ = opt.outputs != "sismograms";
   process_sismograms_ = opt.outputs != "snapshots";
-  is_snapshots_ = opt.is_snapshots_ && !is_in_situ_ && process_snapshots_;
+  quantize_bits_ = opt.quantize_bits;
+  is_snapshots_ = opt.is_snapshots_ && !is_in_situ_ && process_snapshots_ &&
+                  quantize_bits_ == 0;
   snap_time_interval_ = opt.snap_time_interval_;
   snap_folder_ = opt.snap_folder_;
 
@@ -56,8 +60,20 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   if (is_slices_) std::filesystem::create_directories(snap_folder_);
 
   if (is_snapshots_)
+  if (is_snapshots_ || quantize_bits_ != 0)
     std::filesystem::create_directories(snap_folder_);
   
+  rle_ = opt.rle;
+  rle_folder_ = opt.rle_folder;
+  if (rle_ && (quantize_bits_ == 0 || (process_sismograms_ && !is_in_situ_)))
+  {
+    std::filesystem::create_directories(rle_folder_);
+    if (process_snapshots_ && quantize_bits_ == 0)
+      std::ofstream(std::filesystem::path(rle_folder_) / "rle_snapshots.csv")
+          << "timestep,time_s,values,runs,raw_bytes,rle_bytes,ratio,"
+             "copy_s,encode_s,write_s\n";
+  }
+
   const int order = opt.order;
   nb_elements_[0] = opt.ex;
   nb_elements_[1] = opt.ey;
@@ -222,11 +238,15 @@ void SEMproxy::run()
 {
   using Clock = std::chrono::steady_clock;
   metrics_ = {};
+  mesh_saved_ = false;
   metrics_.in_situ = is_in_situ_;
   metrics_.outputs = process_snapshots_ ? (process_sismograms_ ? "both" : "snapshots")
                                        : "sismograms";
   metrics_.sample_count = num_sample_;
   metrics_.extrema_backend = extrema_backend_;
+  metrics_.quantize_bits = quantize_bits_;
+  metrics_.quantized_rle = quantize_bits_ != 0 && rle_;
+  metrics_.rle = rle_;
 #ifdef USE_KOKKOS
   metrics_.execution_space = Kokkos::DefaultExecutionSpace::name();
   std::unique_ptr<PressureExtremaWorkspace> extrema_workspace;
@@ -350,6 +370,13 @@ void SEMproxy::run()
       saveSlice(indexTimeSample);
       metrics_.snapshot_write_seconds +=
           std::chrono::duration<double>(Clock::now() - startSliceTime).count();
+    if (process_snapshots_ && (quantize_bits_ != 0 || rle_) &&
+        indexTimeSample % snap_time_interval_ == 0)
+    {
+      if (quantize_bits_ != 0)
+        saveQuantizedSnapshot(indexTimeSample, solverData.m_pnGlobal);
+      else
+        compressSnapshotRLE(indexTimeSample, solverData.m_pnGlobal);
     }
 
     if (indexTimeSample % 50 == 0)
@@ -452,6 +479,8 @@ void SEMproxy::run()
         std::chrono::duration<double>(Clock::now() - startSismogramTime).count();
     metrics_.sismogram_mb =
         static_cast<double>(std::filesystem::file_size("sismos.bin")) / 1e6;
+
+    if (rle_) compressSismogramsRLE();
   }
   else if (is_in_situ_)
   {
@@ -711,8 +740,38 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   return dt;
 }
 
+void SEMproxy::saveMesh()
+{
+  const auto path = std::filesystem::path(snap_folder_) / "mesh.bin";
+  std::ofstream output(path, std::ios::binary);
+  if (!output)
+    throw std::runtime_error("Cannot open mesh file: " + path.string());
+
+  // Node order is shared by mesh.bin and every pressure snapshot.
+  for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
+  {
+    const float coordinates[3] = {m_mesh->nodeCoord(node, 0),
+                                  m_mesh->nodeCoord(node, 1),
+                                  m_mesh->nodeCoord(node, 2)};
+    output.write(reinterpret_cast<const char*>(coordinates), sizeof(coordinates));
+  }
+
+  output.close();
+  if (!output)
+    throw std::runtime_error("Cannot write mesh file: " + path.string());
+  // The first snapshot's timer includes this one-time geometry write.
+  metrics_.snapshot_mb +=
+      static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+}
+
 void SEMproxy::saveSnapshot(int timestep)
 {
+  if (!mesh_saved_)
+  {
+    saveMesh();
+    mesh_saved_ = true;
+  }
+
   const auto path = std::filesystem::path(snap_folder_) /
     ("snapshot_" + std::to_string(timestep) + ".bin");
   std::ofstream output(path, std::ios::binary);
@@ -721,12 +780,8 @@ void SEMproxy::saveSnapshot(int timestep)
 
   for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
     {
-      const std::int32_t nodeId = node;
-      const float values[4] = {m_mesh->nodeCoord(node, 0),
-                               m_mesh->nodeCoord(node, 1),
-                               m_mesh->nodeCoord(node, 2), pnGlobal(node, i1)};
-      output.write(reinterpret_cast<const char*>(&nodeId), sizeof(nodeId));
-      output.write(reinterpret_cast<const char*>(values), sizeof(values));
+      const float pressure = pnGlobal(node, i1);
+      output.write(reinterpret_cast<const char*>(&pressure), sizeof(pressure));
     }
   
   output.close();
@@ -771,4 +826,166 @@ void SEMproxy::saveSlice(int timestep)
     ("slice_" + std::to_string(timestep) + ".ppm");
   writeSlicePPM(path.string(), nodes, 512, 512);
   metrics_.snapshot_mb += static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+}
+void SEMproxy::saveQuantizedSnapshot(int timestep, const arrayReal& pressure)
+{
+  if (quantize_bits_ == 8)
+    writeQuantizedSnapshot<std::uint8_t>(timestep, pressure);
+  else
+    writeQuantizedSnapshot<std::uint16_t>(timestep, pressure);
+}
+
+template <class Code>
+void SEMproxy::writeQuantizedSnapshot(int timestep, const arrayReal& pressure)
+{
+  using Clock = std::chrono::steady_clock;
+  auto start = Clock::now();
+  const auto extrema = computePressureExtremaCPU(pressure, i1);
+  const float minimum = static_cast<float>(extrema.minimum_pressure);
+  const float maximum = static_cast<float>(extrema.maximum_pressure);
+  const double range = extrema.maximum_pressure - extrema.minimum_pressure;
+  const int count = m_mesh->getNumberOfNodes();
+  std::vector<Code> codes(count);
+  // Double arithmetic avoids overflow when finite float32 bounds have opposite signs.
+  if (range > 0)
+  {
+    constexpr double levels = std::numeric_limits<Code>::max();
+    for (int node = 0; node < count; ++node)
+    {
+      const double fraction = (static_cast<double>(pressure(node, i1)) - minimum) / range;
+      codes[node] = static_cast<Code>(std::lround(fraction * levels));
+    }
+  }
+  metrics_.quantize_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+
+  std::vector<Run<Code>> runs;
+  if (rle_)
+  {
+    start = Clock::now();
+    runs = rleEncode(codes.data(), codes.size());
+    metrics_.quantized_rle_seconds +=
+        std::chrono::duration<double>(Clock::now() - start).count();
+  }
+
+  start = Clock::now();
+  if (!mesh_saved_)
+  {
+    saveMesh();
+    mesh_saved_ = true;
+  }
+  const auto path = std::filesystem::path(snap_folder_) /
+                    ("snapshot_" + std::to_string(timestep) + ".qbin");
+  std::ofstream output(path, std::ios::binary);
+  if (!output) throw std::runtime_error("Cannot open " + path.string());
+
+  // Native byte order, as in mesh.bin. Write header fields without struct padding.
+  const std::uint8_t bits = static_cast<std::uint8_t>(quantize_bits_);
+  const std::uint8_t encoding = rle_ ? 1 : 0;
+  output.write(reinterpret_cast<const char*>(&bits), sizeof(bits));
+  output.write(reinterpret_cast<const char*>(&encoding), sizeof(encoding));
+  output.write(reinterpret_cast<const char*>(&minimum), sizeof(minimum));
+  output.write(reinterpret_cast<const char*>(&maximum), sizeof(maximum));
+  if (rle_)
+    rleWrite(output, runs);
+  else
+    output.write(reinterpret_cast<const char*>(codes.data()), codes.size() * sizeof(Code));
+  output.close();
+  if (!output) throw std::runtime_error("Cannot write " + path.string());
+
+  const auto bytes = std::filesystem::file_size(path);
+  metrics_.quantized_snapshot_bytes += bytes;
+  metrics_.snapshot_mb += bytes / 1e6;
+  ++metrics_.quantized_snapshot_count;
+  metrics_.snapshot_write_seconds +=
+      std::chrono::duration<double>(Clock::now() - start).count();
+}
+
+void SEMproxy::compressSnapshotRLE(int timestep, const arrayReal& pressure)
+{
+  using Clock = std::chrono::steady_clock;
+  const int nbNodes = m_mesh->getNumberOfNodes();
+
+  // 1. Copy the newest field (column i1) into a contiguous host buffer.
+  //    computeOneStep() ends with a fence, so the GPU work is finished.
+  auto start = Clock::now();
+  rle_buffer_.resize(nbNodes);
+  for (int node = 0; node < nbNodes; ++node) rle_buffer_[node] = pressure(node, i1);
+  const double copySeconds =
+      std::chrono::duration<double>(Clock::now() - start).count();
+
+  // 2. Encode.
+  start = Clock::now();
+  const auto runs = rleEncode(rle_buffer_.data(), rle_buffer_.size());
+  const double encodeSeconds =
+      std::chrono::duration<double>(Clock::now() - start).count();
+
+  // 3. Write the compressed field.
+  start = Clock::now();
+  const auto path = std::filesystem::path(rle_folder_) /
+                    ("snapshot_" + std::to_string(timestep) + ".rle");
+  std::ofstream out(path, std::ios::binary);
+  if (!out) throw std::runtime_error("Cannot open " + path.string());
+  rleWrite(out, runs);
+  out.close();
+  if (!out) throw std::runtime_error("Cannot write " + path.string());
+  const double writeSeconds =
+      std::chrono::duration<double>(Clock::now() - start).count();
+
+  // 4. Record one line per snapshot (ratio over time) and the totals.
+  const std::size_t rawBytes = rle_buffer_.size() * sizeof(float);
+  const std::size_t rleBytesWritten = std::filesystem::file_size(path);
+  std::ofstream csv(std::filesystem::path(rle_folder_) / "rle_snapshots.csv",
+                    std::ios::app);
+  csv << std::setprecision(9) << timestep << ',' << (timestep + 1) * dt_ << ','
+      << nbNodes << ',' << runs.size() << ',' << rawBytes << ','
+      << rleBytesWritten << ',' << double(rawBytes) / rleBytesWritten << ','
+      << copySeconds << ',' << encodeSeconds << ',' << writeSeconds << '\n';
+
+  ++metrics_.rle_snapshot_count;
+  metrics_.rle_copy_seconds += copySeconds;
+  metrics_.rle_encode_seconds += encodeSeconds;
+  metrics_.rle_write_seconds += writeSeconds;
+  metrics_.rle_snapshot_raw_mb += rawBytes / 1e6;
+  metrics_.rle_snapshot_mb += rleBytesWritten / 1e6;
+}
+
+void SEMproxy::compressSismogramsRLE()
+{
+  using Clock = std::chrono::steady_clock;
+  const int nbReceivers = static_cast<int>(receiver_coords_.size());
+
+  std::ofstream csv(std::filesystem::path(rle_folder_) / "rle_sismograms.csv");
+  csv << "receiver,values,runs,raw_bytes,rle_bytes,ratio,encode_s\n";
+  const auto path = std::filesystem::path(rle_folder_) / "sismos.rle";
+  std::ofstream out(path, std::ios::binary);
+  if (!out) throw std::runtime_error("Cannot open " + path.string());
+
+  std::vector<float> signal(num_sample_);
+  std::size_t rawBytes = 0;
+  for (int r = 0; r < nbReceivers; ++r)
+  {
+    for (int s = 0; s < num_sample_; ++s) signal[s] = pnAtReceiver(r, s);
+
+    auto start = Clock::now();
+    const auto runs = rleEncode(signal.data(), signal.size());
+    const double encodeSeconds =
+        std::chrono::duration<double>(Clock::now() - start).count();
+
+    start = Clock::now();
+    rleWrite(out, runs);  // one block per receiver, in receiver order
+    metrics_.rle_sismogram_write_seconds +=
+        std::chrono::duration<double>(Clock::now() - start).count();
+
+    const std::size_t raw = signal.size() * sizeof(float);
+    const std::size_t encoded = sizeof(std::uint64_t) + rleBytes(runs);
+    rawBytes += raw;
+    metrics_.rle_sismogram_encode_seconds += encodeSeconds;
+    csv << std::setprecision(9) << r << ',' << signal.size() << ','
+        << runs.size() << ',' << raw << ',' << encoded << ','
+        << double(raw) / encoded << ',' << encodeSeconds << '\n';
+  }
+  out.close();
+  if (!out) throw std::runtime_error("Cannot write " + path.string());
+  metrics_.rle_sismogram_raw_mb = rawBytes / 1e6;
+  metrics_.rle_sismogram_mb = std::filesystem::file_size(path) / 1e6;
 }

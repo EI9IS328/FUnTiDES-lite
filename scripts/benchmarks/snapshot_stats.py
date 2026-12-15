@@ -2,7 +2,7 @@
 """Statistiques ad-hoc sur les snapshots (TP2).
 
 Usage :
-  python3 snapshot_stats.py build/snapshots_4_threads --dt 0.001
+  python3 scripts/benchmarks/snapshot_stats.py build/snapshots_4_threads --dt 0.001
 """
 import argparse
 import glob

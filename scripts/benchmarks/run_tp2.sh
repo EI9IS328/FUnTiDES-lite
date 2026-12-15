@@ -8,12 +8,12 @@ fail() {
     exit 1
 }
 
-[[ $# -eq 0 ]] || fail "Ce script s'utilise sans argument : bash benchmarks/run_tp2.sh"
+[[ $# -eq 0 ]] || fail "Ce script s'utilise sans argument : bash scripts/benchmarks/run_tp2.sh"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-PROJECT_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd -P)
+PROJECT_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
 BUILD_DIR="$PROJECT_ROOT/build"
-RESULTS_DIR="$SCRIPT_DIR/results"
+RESULTS_DIR="$PROJECT_ROOT/benchmarks/results"
 NVCC_WRAPPER="$PROJECT_ROOT/external/kokkos/bin/nvcc_wrapper"
 cd -- "$PROJECT_ROOT"
 
@@ -83,10 +83,10 @@ try:
     import numpy
     import matplotlib
     root = Path(sys.argv[1])
-    sys.path.insert(0, str(root / "benchmarks"))
+    sys.path.insert(0, str(root / "scripts/benchmarks"))
     from strong_scaling import cpu_resources
     from estimate_tp2_storage import estimate_all, STORAGE_BUDGET, STORAGE_RESERVE
-    peak = max(row["peak_bytes"] for row in estimate_all(root / "benchmarks"))
+    peak = max(row["peak_bytes"] for row in estimate_all(root / "scripts/benchmarks"))
     if peak + STORAGE_RESERVE > STORAGE_BUDGET:
         raise ValueError(f"Pic brut prévu {peak/1e9:.3f} GB + 1 GB de réserve > budget de 20 GB")
     if shutil.disk_usage(root).free < peak + STORAGE_RESERVE:
@@ -98,10 +98,10 @@ try:
     if requested <= 0:
         raise ValueError("OMP_NUM_THREADS doit être positif")
     for name in ("compare_config.json", "cpu_gpu_config.json", "strong_scaling_config.json", "weak_scaling_config.json"):
-        path = root / "benchmarks" / name
+        path = root / "scripts/benchmarks" / name
         config = json.loads(path.read_text(encoding="utf-8"))
         if (path.parent / config["executable"]).resolve() != root / "build/bin/semproxy":
-            raise ValueError(f"{name} doit utiliser ../build/bin/semproxy")
+            raise ValueError(f"{name} doit utiliser ../../build/bin/semproxy")
         if "receivers" in config and not (path.parent / config["receivers"]).is_file():
             raise ValueError(f"Fichier de récepteurs introuvable dans {name}")
         threads = config.get("threads", [case["threads"] for case in config.get("cases", [])])

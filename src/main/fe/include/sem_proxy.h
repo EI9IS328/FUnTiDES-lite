@@ -42,6 +42,18 @@ struct SemProxyMetrics
   double sismogram_analysis_seconds = 0;
   double statistics_write_seconds = 0;
   double statistics_mb = 0;
+  int quantize_bits = 0;
+  bool quantized_rle = false;
+  int quantized_snapshot_count = 0;
+  double quantize_seconds = 0;
+  double quantized_rle_seconds = 0;
+  std::size_t quantized_snapshot_bytes = 0;
+  bool rle = false;
+  int rle_snapshot_count = 0;
+  double rle_copy_seconds = 0, rle_encode_seconds = 0, rle_write_seconds = 0;
+  double rle_snapshot_raw_mb = 0, rle_snapshot_mb = 0;
+  double rle_sismogram_encode_seconds = 0, rle_sismogram_write_seconds = 0;
+  double rle_sismogram_raw_mb = 0, rle_sismogram_mb = 0;
 };
 
 /**
@@ -103,7 +115,24 @@ class SEMproxy
   void saveSnapshot(int timestep);
   void saveSlice(int timestep);
 
+  /**
+   * @brief Compresses the current pressure field with RLE (TP3).
+   *
+   * Copies the newest field into a contiguous host buffer, encodes it,
+   * writes <rle_folder>/snapshot_<step>.rle and appends one line to
+   * <rle_folder>/rle_snapshots.csv. Copy, encoding and writing are timed
+   * separately in the metrics.
+   */
+  void compressSnapshotRLE(int timestep, const arrayReal& pressure);
+
+  /// @brief Compresses each receiver signal with RLE (ad-hoc mode only).
+  void compressSismogramsRLE();
  private:
+  void saveMesh();
+  void saveQuantizedSnapshot(int timestep, const arrayReal& pressure);
+  template <class Code>
+  void writeQuantizedSnapshot(int timestep, const arrayReal& pressure);
+
   SemProxyMetrics metrics_;
   bool is_in_situ_ = false;
   std::string extrema_backend_;
@@ -124,8 +153,14 @@ class SEMproxy
   
   // snapshots
   bool is_snapshots_;
+  bool mesh_saved_ = false;
   int snap_time_interval_;
   std::string snap_folder_;
+  int quantize_bits_ = 0;
+
+  bool rle_ = false;
+  std::string rle_folder_;
+  std::vector<float> rle_buffer_;
 
   // slices
   bool is_slices_ = false;

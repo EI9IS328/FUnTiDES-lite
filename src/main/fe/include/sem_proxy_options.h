@@ -37,6 +37,9 @@ class SemProxyOptions
   std::string slice_plane_ = "xy";
   float slice_position_ = -1;
   std::string recepteur_file_ = "";
+  int quantize_bits = 0;
+  bool rle = false;
+  std::string rle_folder = "rle";
   
   void validate() const
   {
@@ -59,9 +62,14 @@ class SemProxyOptions
       throw std::runtime_error("ex/ey/ez must be > 0");
     if (lx <= 0 || ly <= 0 || lz <= 0)
       throw std::runtime_error("lx/ly/lz must be > 0");
-    if ((is_snapshots_ || mode == "in-situ") && snap_time_interval_ <= 0)
+    if (quantize_bits != 0 && quantize_bits != 8 && quantize_bits != 16)
+      throw std::runtime_error("quantize-bits must be 0, 8 or 16");
+    if (quantize_bits != 0 && outputs == "sismograms")
+      throw std::runtime_error("quantize-bits requires snapshot output");
+    if ((is_snapshots_ || mode == "in-situ" || rle || quantize_bits != 0) &&
+        snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
-    if (mode == "ad-hoc" && is_snapshots_ && snap_folder_.empty())
+    if (((mode == "ad-hoc" && is_snapshots_) || quantize_bits != 0) && snap_folder_.empty())
       throw std::runtime_error("snapshot folder must not be empty");
   }
 
@@ -120,6 +128,13 @@ class SemProxyOptions
         "slice-position", "Plane position (negative: domain middle)",
         cxxopts::value<float>(o.slice_position_))(
         "recepteur", "File containing receiver positions",
-        cxxopts::value<std::string>(o.recepteur_file_));
+        cxxopts::value<std::string>(o.recepteur_file_))(
+        "quantize-bits", "Write quantized pressure snapshots with 8 or 16 bits (0 disables)",
+        cxxopts::value<int>(o.quantize_bits))(
+        "rle", "Compress snapshots (every snap-time-interval steps) and "
+        "sismograms with RLE",
+        cxxopts::value<bool>(o.rle))(
+        "rle-folder", "Output folder for RLE files and ratios",
+        cxxopts::value<std::string>(o.rle_folder));
   }
 };
