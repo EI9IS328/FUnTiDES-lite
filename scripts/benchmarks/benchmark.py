@@ -3,11 +3,12 @@ import argparse
 import json
 import math
 from pathlib import Path
+import shutil
 import sys
 from time import perf_counter
 
-from common import (check_storage, finish_trial, get_sizes, load_config, run_command,
-                    start_campaign, summarize, write_csv)
+from common import (CASES, check_storage, finish_campaign, finish_trial, get_sizes,
+                    load_config, run_command, start_campaign, summarize, write_csv)
 from estimate_storage import raw_run_bytes
 
 
@@ -179,6 +180,26 @@ def plot_summary(summary, output, plt):
     save(fig, "throughput.svg")
 
 
+def save_examples(directory, figures, steps, dt):
+    """Keep the first S/M/L trial at the same physical times, outside timing."""
+    shutil.copyfile(directory / "sismos.svg", figures / f"sismos_{directory.name}.svg")
+    if len(steps) < 3:
+        for step in steps:
+            shutil.copyfile(directory / "figures" / f"snapshot_{step}.svg",
+                            figures / f"snapshot_{step}_{directory.name}.svg")
+        return
+    # The default 5 Hz source peaks at 0.2 s. Show the outgoing wave afterwards.
+    selected = [min(steps, key=lambda i: abs((i + 1) * dt - t)) for t in (0.4, 0.6, 0.8)]
+    if len(set(selected)) < 3:
+        selected = [steps[0], steps[len(steps) // 2], steps[-1]]
+    script = Path(__file__).resolve().parents[1] / "visualisation" / "visualize_propagation.py"
+    target = figures / f"propagation_{directory.name}.svg"
+    run_command([sys.executable, str(script), "snapshots", "--steps", *map(str, selected),
+                 "--dt", str(dt), "--output", str(target)], directory, "propagation")
+    if not target.stat().st_size:
+        raise ValueError(f"Figure de propagation vide : {target}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
@@ -222,8 +243,13 @@ def main():
                 values = read_metrics(directory / "metrics.json", elapsed, nodes)
                 records.append({"size": case, "elements": size, "nodes": nodes, "repeat": repeat, **values})
                 summary = save_results(records, output)
-                finish_trial(directory, output)
+                sim = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))["simulation"]
+                steps = range(0, sim["sample_count"], sim["snapshot_interval"])
+                if case in CASES and repeat == 1:
+                    save_examples(directory, output / "figures", steps, sim["dt_seconds"])
+                finish_trial(directory, output, render_steps=steps)
         plot_summary(summary, output / "figures", plt)
+        finish_campaign(output, work, len(sizes) * config["repetitions"])
         print(f"Résultats, synthèse et figures : {output}")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as error:
         parser.exit(1, f"Erreur : {error}\n")

@@ -9,8 +9,8 @@ import subprocess
 import sys
 from time import perf_counter
 
-from common import (check_storage, cpu_resources, environment, finish_trial, load_config,
-                    run_command, start_campaign, summarize, write_csv)
+from common import (check_storage, cpu_resources, environment, finish_campaign, finish_trial,
+                    load_config, run_command, start_campaign, summarize, write_csv)
 from compare import command, read_run
 from estimate_storage import raw_run_bytes
 
@@ -160,6 +160,7 @@ def run_campaign(config, info, plt):
     write_csv(output / "summary.csv", summary)
     figures = output / "figures"
     plot_results(summary, figures, config, plt)
+    finish_campaign(output, work, count)
     print(f"Campagne terminée : {output}\nFigures : {figures}")
     return output
 

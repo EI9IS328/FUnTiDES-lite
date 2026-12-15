@@ -10,7 +10,7 @@ from statistics import fmean
 import sys
 from time import perf_counter
 
-from common import (CASES, check_storage, finish_trial, get_sizes, load_config,
+from common import (CASES, check_storage, finish_campaign, finish_trial, get_sizes, load_config,
                     run_command, start_campaign, summarize, write_csv)
 from estimate_storage import estimate, raw_run_bytes
 
@@ -447,6 +447,7 @@ def compare_cpu_gpu(config, cases, help_text):
     summary = extrema_summary(records)
     plot_extrema_comparison(summary, figures, plt)
     write_extrema_html(output, summary, config)
+    finish_campaign(output, work, len(selected) * 2 * config["repetitions"])
     print(f"Résultats CPU/GPU : {output}")
 
 
@@ -483,7 +484,8 @@ def main():
         references = sum(case in CASES for case, _ in selected)
         precision_runs = references * len(config["precision_intervals"]) if "snapshots" in args.data else 0
         print(f"Tailles : {selected} ; types : {args.data} ; essais : {repetitions}")
-        print(f"Simulations prévues : {len(selected)*2*repetitions*len(args.data)+precision_runs}")
+        timed_runs = len(selected) * 2 * repetitions * len(args.data)
+        print(f"Simulations prévues : {timed_runs} chronométrées et {precision_runs} pour la précision")
         _, _, volumes = estimate(config_path, args.cases, args.data)
         peak = max(row["peak_bytes"] for row in volumes)
         total = sum(row["snapshots_bytes"] + row["sismograms_bytes"] for row in volumes)
@@ -533,6 +535,7 @@ def main():
         for dense,sparse,n,k in peak_inputs:
             plot_peak(dense,sparse,n,k,figures,plt)
         write_html(output,summary,validation,precision,config)
+        finish_campaign(output, work, timed_runs)
         print(f"Campagne terminée. Tableaux : {output} ; figures : {figures}")
     except (OSError,ValueError,KeyError,TypeError,IndexError,RuntimeError,ImportError,
             subprocess.SubprocessError) as error:

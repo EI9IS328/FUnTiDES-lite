@@ -114,13 +114,19 @@ build_backend() {
         fail "Le backend compilé ne correspond pas à $expected."
 }
 
+# Each foreground command checks its reports and releases its own workspace.
+# With errexit an incomplete campaign stops the sequence before the next one.
 clean_build
 build_backend openmp
+printf '[1/4] Strong scaling OpenMP\n'
 python3 "$SCRIPT_DIR/strong_scaling.py" "$SCRIPT_DIR/strong_scaling_config.json"
+printf '[2/4] Weak scaling OpenMP\n'
 python3 "$SCRIPT_DIR/weak_scaling.py" "$SCRIPT_DIR/weak_scaling_config.json"
 
 build_backend cuda
+printf '[3/4] Ad-hoc et in-situ CUDA\n'
 python3 "$SCRIPT_DIR/compare.py" "$SCRIPT_DIR/compare_config.json"
+printf '[4/4] Extrema sur CPU et GPU\n'
 python3 "$SCRIPT_DIR/compare.py" "$SCRIPT_DIR/config.json" --compare-cpu-gpu
 
 printf 'Campagnes terminées dans %s ; chaque dossier contient figures/.\n' "$RESULTS_DIR"

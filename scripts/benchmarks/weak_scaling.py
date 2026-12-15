@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from common import (cpu_resources, environment, finish_trial, load_config,
+from common import (cpu_resources, environment, finish_campaign, finish_trial, load_config,
                     start_campaign, write_csv)
 from estimate_storage import raw_run_bytes
 from strong_scaling import (
@@ -110,6 +110,7 @@ def run_campaign(config, info, plt):
     write_csv(output / "summary.csv", summary)
     figures = output / "figures"
     plot_results(summary, figures, config, plt)
+    finish_campaign(output, work, count)
     print(f"Campagne terminée : {output}\nFigures : {figures}")
     return output
 

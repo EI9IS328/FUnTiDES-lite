@@ -260,29 +260,48 @@ def start_campaign(name, config, peak_bytes, info=None):
     return output, work
 
 
-def finish_trial(directory, output):
-    """Persist reports before removing only known binary outputs of this successful trial."""
+def finish_trial(directory, output, *, render_steps=()):
+    """Keep the original measurements. Only discard files from a validated trial."""
     folder = directory / "snapshots"
-    if directory.is_symlink() or folder.is_symlink():
+    figures = directory / "figures"
+    if any(path.is_symlink() for path in (directory, folder, figures)):
         raise ValueError(f"Nettoyage refusé, lien symbolique dans {directory}")
+    renders = [figures / f"snapshot_{step}.svg" for step in render_steps]
+    if renders:
+        renders.append(directory / "sismos.svg")
+        for path in renders:
+            if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+                raise ValueError(f"Rendu absent ou invalide : {path}")
     target = output / directory.name
     target.mkdir()
     reports = []
     for path in directory.iterdir():
-        if path.suffix in (".json", ".log") and path.is_file() and not path.is_symlink():
+        if path.suffix == ".json" and path.is_file() and not path.is_symlink():
             shutil.copyfile(path, target / path.name)
             reports.append(path)
     if not (target / "metrics.json").is_file():
         raise ValueError(f"Rapport de mesure manquant pour {directory}")
     files = [directory / "sismos.bin", folder / "mesh.bin"]
     files.extend(p for p in folder.glob("snapshot_*.bin") if p.stem.removeprefix("snapshot_").isdigit())
-    for path in files:
+    files.extend(directory / f"{name}.log" for name in
+                 ("simulation", "analysis", "snapshots", "sismos", "propagation"))
+    for path in files + reports + renders:
         if path.is_file() and not path.is_symlink():
             path.unlink()
-    for path in reports:
-        path.unlink()
-    if folder.is_dir() and not any(folder.iterdir()):
-        folder.rmdir()
-    # TP1 source images remain on the working filesystem.
-    if not any(directory.iterdir()):
-        directory.rmdir()
+    for path in (folder, figures, directory):
+        if path.is_dir() and not any(path.iterdir()):
+            path.rmdir()
+
+
+def finish_campaign(output, work, expected_runs):
+    """Let the next campaign start only after reports and cleanup are complete."""
+    with (output / "runs.csv").open(newline="", encoding="utf-8") as source:
+        count = sum(1 for _ in csv.DictReader(source))
+    if count != expected_runs:
+        raise ValueError(f"{output} : {count} essais enregistrés sur {expected_runs} attendus")
+    figures = list((output / "figures").glob("*.svg"))
+    if not figures or any(not p.stat().st_size for p in [output / "summary.csv", *figures]):
+        raise ValueError(f"Synthèse ou figures incomplètes dans {output}")
+    # rmdir never removes an unexpected file or a previous campaign.
+    work.rmdir()
+    print(f"{count} essais chronométrés sauvegardés. Espace de travail libéré.", flush=True)
