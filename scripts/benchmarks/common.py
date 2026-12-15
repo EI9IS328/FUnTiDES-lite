@@ -260,18 +260,21 @@ def start_campaign(name, config, peak_bytes, info=None):
     return output, work
 
 
-def finish_trial(directory, output, *, render_steps=()):
+def finish_trial(directory, output, *, render_steps=(), render_kind="both"):
     """Keep the original measurements. Only discard files from a validated trial."""
     folder = directory / "snapshots"
     figures = directory / "figures"
     if any(path.is_symlink() for path in (directory, folder, figures)):
         raise ValueError(f"Nettoyage refusé, lien symbolique dans {directory}")
-    renders = [figures / f"snapshot_{step}.svg" for step in render_steps]
-    if renders:
+    if render_kind not in ("both", "snapshots", "slices"):
+        raise ValueError(f"Type de rendu inconnu : {render_kind}")
+    prefix = "slice" if render_kind == "slices" else "snapshot"
+    renders = [figures / f"{prefix}_{step}.svg" for step in render_steps]
+    if renders and render_kind == "both":
         renders.append(directory / "sismos.svg")
-        for path in renders:
-            if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-                raise ValueError(f"Rendu absent ou invalide : {path}")
+    for path in renders:
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Rendu absent ou invalide : {path}")
     target = output / directory.name
     target.mkdir()
     reports = []
@@ -281,8 +284,12 @@ def finish_trial(directory, output, *, render_steps=()):
             reports.append(path)
     if not (target / "metrics.json").is_file():
         raise ValueError(f"Rapport de mesure manquant pour {directory}")
-    files = [directory / "sismos.bin", folder / "mesh.bin"]
-    files.extend(p for p in folder.glob("snapshot_*.bin") if p.stem.removeprefix("snapshot_").isdigit())
+    if render_kind == "slices":
+        files = [folder / "slice_mesh.bin", directory / "slices.log"]
+        files.extend(folder / f"slice_{step}.bin" for step in render_steps)
+    else:
+        files = [directory / "sismos.bin", folder / "mesh.bin"]
+        files.extend(p for p in folder.glob("snapshot_*.bin") if p.stem.removeprefix("snapshot_").isdigit())
     files.extend(directory / f"{name}.log" for name in
                  ("simulation", "analysis", "snapshots", "sismos", "propagation"))
     for path in files + reports + renders:
