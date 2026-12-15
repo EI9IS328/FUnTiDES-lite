@@ -8,6 +8,7 @@
 #include "sem_proxy.h"
 #include <rle.h>
 #include "pressure_statistics.h"
+#include "ppm_writer.h"
 
 #include <cartesian_struct_builder.h>
 #include <cartesian_unstruct_builder.h>
@@ -53,6 +54,12 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   snap_time_interval_ = opt.snap_time_interval_;
   snap_folder_ = opt.snap_folder_;
 
+  is_slices_ = opt.is_slices_;
+  slice_plane_ = opt.slice_plane_;
+  slice_position_ = opt.slice_position_;
+  if (is_slices_) std::filesystem::create_directories(snap_folder_);
+
+  if (is_snapshots_)
   if (is_snapshots_ || quantize_bits_ != 0)
     std::filesystem::create_directories(snap_folder_);
   
@@ -357,6 +364,12 @@ void SEMproxy::run()
               .count();
     }
 
+    if (is_slices_ && indexTimeSample % snap_time_interval_ == 0)
+    {
+      const auto startSliceTime = Clock::now();
+      saveSlice(indexTimeSample);
+      metrics_.snapshot_write_seconds +=
+          std::chrono::duration<double>(Clock::now() - startSliceTime).count();
     if (process_snapshots_ && (quantize_bits_ != 0 || rle_) &&
         indexTimeSample % snap_time_interval_ == 0)
     {
@@ -780,6 +793,40 @@ void SEMproxy::saveSnapshot(int timestep)
 }
 
 
+void SEMproxy::saveSlice(int timestep)
+{
+  if (slice_nodes_.empty())
+  {
+    const int normal = slice_plane_ == "xy" ? 2 : (slice_plane_ == "xz" ? 1 : 0);
+    const float wanted = slice_position_ >= 0 ? slice_position_
+                                              : m_mesh->domainSize(normal) / 2;
+    float position = m_mesh->nodeCoord(0, normal);
+    for (int node = 1; node < m_mesh->getNumberOfNodes(); ++node)
+    {
+      const float c = m_mesh->nodeCoord(node, normal);
+      if (std::abs(c - wanted) < std::abs(position - wanted)) position = c;
+    }
+    const float tol = 1e-3f * m_mesh->getMinSpacing();
+    for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
+      if (std::abs(m_mesh->nodeCoord(node, normal) - position) <= tol)
+        slice_nodes_.push_back(node);
+  }
+
+  const int a0 = (slice_plane_ == "yz") ? 1 : 0;
+  const int a1 = (slice_plane_ == "xy") ? 1 : 2;
+
+  std::vector<SliceNode> nodes;
+  nodes.reserve(slice_nodes_.size());
+  for (int node : slice_nodes_)
+    nodes.push_back({m_mesh->nodeCoord(node, a0),
+                     m_mesh->nodeCoord(node, a1),
+                     pnGlobal(node, i1)});
+
+  const auto path = std::filesystem::path(snap_folder_) /
+    ("slice_" + std::to_string(timestep) + ".ppm");
+  writeSlicePPM(path.string(), nodes, 512, 512);
+  metrics_.snapshot_mb += static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+}
 void SEMproxy::saveQuantizedSnapshot(int timestep, const arrayReal& pressure)
 {
   if (quantize_bits_ == 8)
