@@ -597,8 +597,9 @@ Tests unitaires du RLE : `clang++ -std=c++17 -O2 -Isrc/main/fe/include tests/tes
 
 Mesures sur une machine du CREMI (24 cœurs, gcc 14, Kokkos/OpenMP Release,
 `OMP_NUM_THREADS=8`), tailles 12 à 40 éléments par côté, 3 répétitions
-(médiane), sorties dans `/tmp` (disque en mémoire). Résultats :
-`benchmarks/results/tp3-rle/summary.csv` et `figures/`.
+(médiane), sorties dans `/tmp` (disque en mémoire). 
+Résultats : `benchmarks/results/tp3-rle/summary.csv` ; les figures se
+régénèrent avec `plot_tp3_rle.py` (commande ci-dessous).
 
 ```sh
 OUT=/tmp/tp3rle bash scripts/benchmarks/run_tp3_rle.sh
