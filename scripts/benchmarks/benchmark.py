@@ -1,21 +1,14 @@
+"""Benchmark the full TP1 simulation and both visualizations."""
 import argparse
-import csv
-from datetime import datetime
 import json
 import math
-import os
 from pathlib import Path
-import platform
-import shlex
-import shutil
-from statistics import median
-import subprocess
 import sys
 from time import perf_counter
 
-
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
-RESULTS_DIR = PROJECT_ROOT / "benchmarks" / "results"
+from common import (check_storage, finish_trial, get_sizes, load_config, run_command,
+                    start_campaign, summarize, write_csv)
+from estimate_storage import raw_run_bytes
 
 
 METRICS = {
@@ -32,83 +25,6 @@ METRICS = {
                                     ("visualization", "render"))
     },
 }
-
-
-def load_config(path):
-    config = json.loads(path.read_text(encoding="utf-8"))
-    if set(config) != {"executable", "receivers", "repetitions", "parameters", "sizes"}:
-        raise ValueError("Champs attendus : executable, receivers, repetitions, parameters, sizes")
-    if type(config["repetitions"]) is not int or config["repetitions"] < 2:
-        raise ValueError("repetitions doit être un entier >= 2 pour mesurer la dispersion")
-    sizes = config["sizes"]
-    if set(sizes) != {"S", "M", "L"} or any(
-        type(size) is not int or size <= 0 for size in sizes.values()
-    ):
-        raise ValueError("S, M et L doivent être des entiers strictement positifs")
-    if not sizes["S"] < sizes["M"] < sizes["L"]:
-        raise ValueError("Les tailles doivent respecter S < M < L")
-    parameters = config["parameters"]
-    if set(parameters) != {"order", "lx", "ly", "lz", "dt", "timemax", "snap-time-interval"}:
-        raise ValueError("Paramètres attendus : order, lx, ly, lz, dt, timemax, snap-time-interval")
-    if any(type(value) not in (int, float) or not math.isfinite(value) or value <= 0
-           for value in parameters.values()):
-        raise ValueError("Les paramètres doivent être des nombres finis strictement positifs")
-    if type(parameters["order"]) is not int or parameters["order"] not in (1, 2, 3):
-        raise ValueError("order doit être 1, 2 ou 3")
-    if type(parameters["snap-time-interval"]) is not int:
-        raise ValueError("snap-time-interval doit être un entier")
-    if parameters["timemax"] < parameters["dt"]:
-        raise ValueError("timemax doit permettre au moins un pas de temps")
-    for key in ("executable", "receivers"):
-        target = (path.parent / config[key]).resolve()
-        if not target.is_file():
-            raise ValueError(f"Fichier introuvable : {target}")
-        config[key] = str(target)
-    if not os.access(config["executable"], os.X_OK):
-        raise ValueError("Le programme indiqué dans executable n'est pas exécutable")
-    return config
-
-
-def environment(executable):
-    """Conserver la machine et les réglages de compilation, sans les modifier."""
-    info = {
-        "machine": platform.node(),
-        "system": platform.platform(),
-        "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS"),
-        "CUDA_VISIBLE_DEVICES": os.environ.get("CUDA_VISIBLE_DEVICES"),
-        "build": {},
-        "gpu": None,
-    }
-    cache = Path(executable).parent.parent / "CMakeCache.txt"
-    if cache.is_file():
-        keys = {"CMAKE_BUILD_TYPE", "USE_KOKKOS", "USE_VECTOR",
-                "ENABLE_CUDA", "Kokkos_ENABLE_OPENMP"}
-        for line in cache.read_text(encoding="utf-8").splitlines():
-            key = line.split(":", 1)[0]
-            if key in keys and "=" in line:
-                info["build"][key] = line.split("=", 1)[1]
-    try:
-        result = subprocess.run(
-            ["nvidia-smi", "--query-gpu=name,memory.total,driver_version",
-             "--format=csv,noheader"],
-            capture_output=True, text=True, timeout=10, check=True,
-        )
-        info["gpu"] = result.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass  # Le TP autorise aussi le CPU si aucun GPU n'est disponible.
-    return info
-
-
-def run_command(command, directory, name):
-    log_path = directory / f"{name}.log"
-    with log_path.open("w", encoding="utf-8") as log:
-        log.write(shlex.join(command) + "\n")
-        log.flush()
-        try:
-            subprocess.run(command, cwd=directory, stdout=log,
-                           stderr=subprocess.STDOUT, check=True)
-        except subprocess.CalledProcessError as error:
-            raise RuntimeError(f"Échec de {name} ; consulter {log_path}") from error
 
 
 def check_volumes(directory, sim, expected_nodes):
@@ -179,30 +95,30 @@ def read_metrics(path, workflow_seconds, expected_nodes):
     return values
 
 
-def summarize(records, config, output):
-    summary = {}
-    with (output / "summary.csv").open("w", newline="", encoding="utf-8") as target:
-        writer = csv.writer(target)
-        writer.writerow(["size", "nodes", "metric", "median", "min", "max", "unit"])
-        for case in ("S", "M", "L"):
-            nodes = (config["sizes"][case] * config["parameters"]["order"] + 1) ** 3
-            summary[case] = {}
-            for name in records[case][0]:
-                values = [record[name] for record in records[case]]
-                stats = (median(values), min(values), max(values))
-                summary[case][name] = stats
-                unit = {"mb": "MB", "seconds": "s", "ratio": "ratio",
-                        "percent": "%", "gbps": "GB/s"}[name.rsplit("_", 1)[-1]]
-                writer.writerow([case, nodes, name, *stats, unit])
+def save_results(records, output):
+    write_csv(output / "runs.csv", records)
+    groups = {}
+    for row in records:
+        groups.setdefault(row["elements"], []).append(row)
+    summary = []
+    units = {"mb": "MB", "seconds": "s", "ratio": "ratio", "percent": "%", "gbps": "GB/s"}
+    for size, trials in groups.items():
+        first = trials[0]
+        for metric in first:
+            if metric in ("size", "elements", "nodes", "repeat"):
+                continue
+            summary.append({"size": first["size"], "elements": size, "nodes": first["nodes"],
+                            "metric": metric, **summarize(t[metric] for t in trials),
+                            "unit": units[metric.rsplit("_", 1)[-1]]})
+    write_csv(output / "summary.csv", summary)
     return summary
 
 
-def plot_summary(summary, config, output, plt):
-    cases = ("S", "M", "L")
-    nodes = [(config["sizes"][case] * config["parameters"]["order"] + 1) ** 3 for case in cases]
+def plot_summary(summary, output, plt):
+    nodes = sorted({row["nodes"] for row in summary})
 
     def medians(name):
-        return [summary[case][name][0] for case in cases]
+        return [r["median"] for r in summary if r["metric"] == name]
 
     def format_axis(ax, title, ylabel, log_y=False):
         ax.set(title=title, xlabel="Nombre de nœuds", ylabel=ylabel)
@@ -275,28 +191,25 @@ def main():
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
-        output = RESULTS_DIR / datetime.now().strftime("%Y%m%d-%H%M%S")
-        output.mkdir(parents=True, exist_ok=False)
-        shutil.copyfile(config["receivers"], output / "receivers.txt")
-        config["receivers"] = str(output / "receivers.txt")
-        (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
-        (output / "environment.json").write_text(
-            json.dumps(environment(config["executable"]), indent=2) + "\n", encoding="utf-8"
-        )
+        sizes = get_sizes(config)
+        interval = config["parameters"]["snap-time-interval"]
+        peak = raw_run_bytes(config, sizes[-1][1], "both", interval, extra_step=True)
+        output, work = start_campaign("tp1-ad-hoc", config, peak)
         visualizer = str(Path(__file__).resolve().parents[1] / "visualisation" / "visualize.py")
-        records = {case: [] for case in ("S", "M", "L")}
-        for case in ("S", "M", "L"):
-            size = config["sizes"][case]
+        records = []
+        for case, size in sizes:
+            required = raw_run_bytes(config, size, "both", interval, extra_step=True)
             for repeat in range(1, config["repetitions"] + 1):
-                directory = output / case / f"run_{repeat:02d}"
-                directory.mkdir(parents=True)
+                check_storage(config, required)
+                directory = work / f"{case}-n{size}-run{repeat:02d}"
+                directory.mkdir()
                 print(f"{case} : essai {repeat}/{config['repetitions']} — {directory}", flush=True)
                 command = [config["executable"], "--ex", str(size), "--ey", str(size),
                            "--ez", str(size), "--mesh", "cartesian",
                            "--method", "sem", "--implem", "makutu"]
                 for name, value in config["parameters"].items():
                     command.extend([f"--{name}", str(value)])
-                command.extend(["--recepteur", config["receivers"],
+                command.extend(["--recepteur", str(output / "receivers.txt"),
                                 "--is-snapshots", "--snap-folder", "snapshots"])
                 start = perf_counter()
                 run_command(command, directory, "simulation")
@@ -306,9 +219,11 @@ def main():
                              "--output", "sismos.svg"], directory, "sismos")
                 elapsed = perf_counter() - start
                 nodes = (size * config["parameters"]["order"] + 1) ** 3
-                records[case].append(read_metrics(directory / "metrics.json", elapsed, nodes))
-        summary = summarize(records, config, output)
-        plot_summary(summary, config, output, plt)
+                values = read_metrics(directory / "metrics.json", elapsed, nodes)
+                records.append({"size": case, "elements": size, "nodes": nodes, "repeat": repeat, **values})
+                summary = save_results(records, output)
+                finish_trial(directory, output)
+        plot_summary(summary, output / "figures", plt)
         print(f"Résultats, synthèse et figures : {output}")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as error:
         parser.exit(1, f"Erreur : {error}\n")

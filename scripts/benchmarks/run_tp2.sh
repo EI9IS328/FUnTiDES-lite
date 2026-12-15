@@ -29,19 +29,6 @@ clean_build() {
     rm -rf -- "$BUILD_DIR"
 }
 
-replace_results() {
-    # Replace only the selected old campaign, immediately before its new run.
-    case "$1" in
-        strong-scaling|weak-scaling|ad-hoc-vs-in-situ-cuda|extrema-cpu-vs-gpu) ;;
-        *) fail "Campagne non autorisée : $1" ;;
-    esac
-    local directory="$RESULTS_DIR/$1"
-    check_directory "$RESULTS_DIR"
-    check_directory "$directory"
-    printf 'Remplacement des anciens résultats : %s\n' "$directory"
-    rm -rf -- "$directory"
-}
-
 # Check dependencies and cleanup targets before changing any generated files.
 for program in cmake make c++ python3 nvcc nvidia-smi; do
     command -v "$program" >/dev/null || fail "Commande manquante : $program"
@@ -51,9 +38,6 @@ done
     fail "Le sous-module Kokkos et son nvcc_wrapper doivent être présents."
 check_directory "$BUILD_DIR"
 check_directory "$RESULTS_DIR"
-for name in strong-scaling weak-scaling ad-hoc-vs-in-situ-cuda extrema-cpu-vs-gpu; do
-    check_directory "$RESULTS_DIR/$name"
-done
 CMAKE_HELP=$(cmake --help)
 [[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour changer de compilateur dans build/."
 GPU_NAMES=$(nvidia-smi --query-gpu=name --format=csv,noheader)
@@ -73,10 +57,8 @@ export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
 python3 -B - "$PROJECT_ROOT" <<'PY'
-import json
 from pathlib import Path
 import os
-import shutil
 import sys
 
 try:
@@ -84,30 +66,23 @@ try:
     import matplotlib
     root = Path(sys.argv[1])
     sys.path.insert(0, str(root / "scripts/benchmarks"))
-    from strong_scaling import cpu_resources
-    from estimate_tp2_storage import estimate_all, STORAGE_BUDGET, STORAGE_RESERVE
-    peak = max(row["peak_bytes"] for row in estimate_all(root / "scripts/benchmarks"))
-    if peak + STORAGE_RESERVE > STORAGE_BUDGET:
-        raise ValueError(f"Pic brut prévu {peak/1e9:.3f} GB + 1 GB de réserve > budget de 20 GB")
-    if shutil.disk_usage(root).free < peak + STORAGE_RESERVE:
-        raise ValueError(f"Espace libre insuffisant : au moins {peak/1e9 + 1:.3f} GB nécessaires")
-    print(f"Pic brut nominal : {peak/1e9:.3f} GB ; contrôle du budget avant chaque essai.", flush=True)
+    from common import check_storage, cpu_resources, load_config
+    from estimate_tp2_storage import estimate_all
+    folder = root / "scripts/benchmarks"
+    config = load_config(folder / "config.json", check_executable=False)
+    if Path(config["executable"]) != root / "build/bin/semproxy":
+        raise ValueError("config.json doit utiliser ../../build/bin/semproxy")
+    peak = max(row["peak_bytes"] for row in estimate_all(folder))
+    work = check_storage(config, peak)
+    print(f"Pic brut nominal {peak/1e9:.3f} GB dans {work}, contrôle avant chaque essai.", flush=True)
     resources = cpu_resources()
     limit = resources["physical_cores"] or len(resources["affinity_cpus"])
     requested = int(os.environ["OMP_NUM_THREADS"])
     if requested <= 0:
         raise ValueError("OMP_NUM_THREADS doit être positif")
-    for name in ("compare_config.json", "cpu_gpu_config.json", "strong_scaling_config.json", "weak_scaling_config.json"):
-        path = root / "scripts/benchmarks" / name
-        config = json.loads(path.read_text(encoding="utf-8"))
-        if (path.parent / config["executable"]).resolve() != root / "build/bin/semproxy":
-            raise ValueError(f"{name} doit utiliser ../../build/bin/semproxy")
-        if "receivers" in config and not (path.parent / config["receivers"]).is_file():
-            raise ValueError(f"Fichier de récepteurs introuvable dans {name}")
-        threads = config.get("threads", [case["threads"] for case in config.get("cases", [])])
-        if any(type(p) is not int or p <= 0 for p in threads):
-            raise ValueError(f"Threads invalides dans {name}")
-        requested = max([requested, *threads])
+    strong = load_config(folder / "strong_scaling_config.json", "strong", check_executable=False)
+    weak = load_config(folder / "weak_scaling_config.json", "weak", check_executable=False)
+    requested = max(requested, max(strong["threads"]), max(c["threads"] for c in weak["cases"]))
     if requested > limit:
         raise ValueError(f"{requested} threads demandés, seulement {limit} cœurs disponibles détectés")
 except (ImportError, OSError, ValueError, KeyError, TypeError) as error:
@@ -141,15 +116,11 @@ build_backend() {
 
 clean_build
 build_backend openmp
-replace_results strong-scaling
 python3 "$SCRIPT_DIR/strong_scaling.py" "$SCRIPT_DIR/strong_scaling_config.json"
-replace_results weak-scaling
 python3 "$SCRIPT_DIR/weak_scaling.py" "$SCRIPT_DIR/weak_scaling_config.json"
 
 build_backend cuda
-replace_results ad-hoc-vs-in-situ-cuda
 python3 "$SCRIPT_DIR/compare.py" "$SCRIPT_DIR/compare_config.json"
-replace_results extrema-cpu-vs-gpu
-python3 "$SCRIPT_DIR/compare.py" "$SCRIPT_DIR/cpu_gpu_config.json" --compare-cpu-gpu
+python3 "$SCRIPT_DIR/compare.py" "$SCRIPT_DIR/config.json" --compare-cpu-gpu
 
 printf 'Campagnes terminées dans %s ; chaque dossier contient figures/.\n' "$RESULTS_DIR"

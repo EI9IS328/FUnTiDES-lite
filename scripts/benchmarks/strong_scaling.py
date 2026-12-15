@@ -2,22 +2,17 @@
 """Measure fixed-problem strong scaling of the ad-hoc and in-situ workflows."""
 
 import argparse
-import json
-import math
 import os
 from pathlib import Path
 import re
-import shlex
-import shutil
-from statistics import median
 import subprocess
 import sys
 from time import perf_counter
 
-from benchmark import RESULTS_DIR, environment
-from compare import command, read_run, remove_raw_output, write_csv
-from estimate_tp2_storage import check_storage_budget
-from estimate_storage import snapshot_storage_bytes
+from common import (check_storage, cpu_resources, environment, finish_trial, load_config,
+                    run_command, start_campaign, summarize, write_csv)
+from compare import command, read_run
+from estimate_storage import raw_run_bytes
 
 
 KINDS = ("snapshots", "sismograms")
@@ -26,59 +21,6 @@ LIBRARY_THREADS = dict.fromkeys((
     "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS",
 ), "1")
-
-
-def load_config(path):
-    config = json.loads(path.read_text(encoding="utf-8"))
-    if set(config) != {"executable", "receivers", "size", "threads", "repetitions", "parameters"}:
-        raise ValueError("Champs requis : executable, receivers, size, threads, repetitions, parameters")
-    if type(config["size"]) is not int or config["size"] <= 0:
-        raise ValueError("size doit être un entier positif : ex = ey = ez = size")
-    threads = config["threads"]
-    if (not isinstance(threads, list) or len(threads) < 2 or
-            any(type(p) is not int or p <= 0 for p in threads) or
-            threads != sorted(set(threads)) or threads[0] != 1):
-        raise ValueError("threads : au moins deux entiers distincts croissants, avec référence à 1")
-    if type(config["repetitions"]) is not int or config["repetitions"] < 2:
-        raise ValueError("repetitions doit être un entier >= 2")
-    params = config["parameters"]
-    if set(params) != {"order", "lx", "ly", "lz", "dt", "timemax", "snap-time-interval"}:
-        raise ValueError("Paramètres requis : order, lx, ly, lz, dt, timemax, snap-time-interval")
-    if any(type(v) not in (int, float) or not math.isfinite(v) or v <= 0 for v in params.values()):
-        raise ValueError("Les paramètres doivent être positifs et finis")
-    if type(params["order"]) is not int or params["order"] not in (1, 2, 3):
-        raise ValueError("order doit être 1, 2 ou 3")
-    if type(params["snap-time-interval"]) is not int or params["timemax"] < params["dt"]:
-        raise ValueError("Intervalle entier et au moins un pas de temps requis")
-    for name in ("executable", "receivers"):
-        target = (path.parent / config[name]).resolve()
-        if not target.is_file():
-            raise ValueError(f"Fichier introuvable : {target}")
-        config[name] = str(target)
-    if not os.access(config["executable"], os.X_OK):
-        raise ValueError("semproxy n'est pas exécutable")
-    return config
-
-
-def cpu_resources():
-    """Count physical cores within the process affinity mask when Linux exposes them."""
-    cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else list(range(os.cpu_count() or 1))
-    cores = set()
-    try:
-        for cpu in cpus:
-            topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
-            cores.add(((topology / "physical_package_id").read_text().strip(),
-                       (topology / "core_id").read_text().strip()))
-    except OSError:
-        cores = set()
-    model = None
-    try:
-        model = next((line.split(":", 1)[1].strip()
-                      for line in Path("/proc/cpuinfo").read_text().splitlines()
-                      if line.startswith("model name")), None)
-    except OSError:
-        pass
-    return {"affinity_cpus": cpus, "physical_cores": len(cores) or None, "cpu_model": model}
 
 
 def process_environment(threads):
@@ -99,22 +41,11 @@ def check_runtime(text, threads):
         raise ValueError(f"Pool Kokkos différent des {threads} threads demandés ; recompiler ou vérifier les ressources")
 
 
-def run_logged(args, directory, name, settings):
-    log_path = directory / f"{name}.log"
-    with log_path.open("w", encoding="utf-8") as log:
-        log.write(shlex.join(args) + "\n")
-        log.flush()
-        try:
-            subprocess.run(args, cwd=directory, env=settings, stdout=log,
-                           stderr=subprocess.STDOUT, check=True)
-        except subprocess.CalledProcessError as error:
-            raise RuntimeError(f"Échec de {name} ; consulter {log_path}") from error
-
-
 def execute(config, kind, mode, threads, directory, receivers, analyzer):
     size = config["size"]
     interval = config["parameters"]["snap-time-interval"]
-    check_storage_budget(config, size, kind, mode, interval, directory, receivers)
+    required = raw_run_bytes(config, size, kind, interval, extra_step=True) if mode == "ad-hoc" else 0
+    check_storage(config, required)
     directory.mkdir()
     args = command(config, size, kind, mode, interval, receivers)
     args.append(f"--kokkos-num-threads={threads}")
@@ -122,28 +53,43 @@ def execute(config, kind, mode, threads, directory, receivers, analyzer):
     analysis_env = process_environment(1)
     # The same wall clock covers every child process of the workflow.
     start = perf_counter()
-    run_logged(args, directory, "simulation", simulation_env)
+    run_command(args, directory, "simulation", simulation_env)
     if mode == "ad-hoc":
         args = [sys.executable, str(analyzer)]
         args.extend(["--snapshots", "snapshots", "--dt", str(config["parameters"]["dt"])]
                     if kind == "snapshots" else ["--sismos", "sismos.bin"])
-        run_logged(args, directory, "analysis", analysis_env)
+        run_command(args, directory, "analysis", analysis_env)
     elapsed = perf_counter() - start
     # Reporting and metadata checks are outside the measured workflow.
     check_runtime((directory / "simulation.log").read_text(encoding="utf-8"), threads)
     return read_run(directory, kind, mode, elapsed, size, config, interval)
 
 
-def summarize(records):
+def scaling_summary(records, *, weak=False):
+    """Report dispersion for every measurement, scaling for the complete workflow."""
     groups = {}
     for row in records:
         key = row["data"], row["mode"], row["threads"]
-        groups.setdefault(key, []).append(row["workflow_seconds"])
-    times = {key: median(values) for key, values in groups.items()}
-    return [{"data": kind, "mode": mode, "threads": p, "seconds": seconds,
-             "speedup": times[kind, mode, 1] / seconds,
-             "efficiency": 100 * times[kind, mode, 1] / (p * seconds)}
-            for (kind, mode, p), seconds in sorted(times.items())]
+        groups.setdefault(key, []).append(row)
+    summary = []
+    baseline = {}
+    for (kind, mode, p), trials in sorted(groups.items()):
+        for metric in trials[0]:
+            if not metric.endswith(("_seconds", "_mb")):
+                continue
+            stats = summarize(row[metric] for row in trials)
+            item = {"data": kind, "mode": mode, "threads": p, "metric": metric,
+                    "unit": "MB" if metric.endswith("_mb") else "s", **stats}
+            if metric == "workflow_seconds":
+                if p == 1:
+                    baseline[kind, mode] = stats["median"]
+                ratio = baseline[kind, mode] / stats["median"]
+                # Weak scaling keeps the work per thread fixed.
+                item["efficiency"] = 100 * ratio / (1 if weak else p)
+                if not weak:
+                    item["speedup"] = ratio
+            summary.append(item)
+    return summary
 
 
 def plot_results(summary, output, config, plt):
@@ -151,9 +97,10 @@ def plot_results(summary, output, config, plt):
         fig, axes = plt.subplots(1, 3, figsize=(15, 4.8))
         for mode, color, style, marker in (("ad-hoc", "#2878b5", "-", "o"),
                                             ("in-situ", "#e58525", "--", "^")):
-            rows = sorted((r for r in summary if r["data"] == kind and r["mode"] == mode),
+            rows = sorted((r for r in summary if r["metric"] == "workflow_seconds"
+                           and r["data"] == kind and r["mode"] == mode),
                           key=lambda r: r["threads"])
-            for ax, metric in zip(axes, ("seconds", "speedup", "efficiency")):
+            for ax, metric in zip(axes, ("median", "speedup", "efficiency")):
                 ax.plot([r["threads"] for r in rows], [r[metric] for r in rows],
                         color=color, linestyle=style, marker=marker, label=mode)
         threads = config["threads"]
@@ -175,22 +122,17 @@ def plot_results(summary, output, config, plt):
         plt.close(fig)
 
 
-def run_campaign(config_path, config, info, plt):
-    output = RESULTS_DIR / "strong-scaling"
-    output.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(config_path, output / "strong_scaling_config.json")
-    shutil.copyfile(config["receivers"], output / "receivers.txt")
-    (output / "environment.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+def run_campaign(config, info, plt):
+    interval = config["parameters"]["snap-time-interval"]
+    peak = max(raw_run_bytes(config, config["size"], kind, interval, extra_step=True) for kind in KINDS)
+    output, work = start_campaign("strong-scaling", config, peak, info)
     analyzer = Path(__file__).resolve().parents[1] / "analyze.py"
     records = []
     signatures = {}
     repetitions = config["repetitions"]
     count = len(config["threads"]) * repetitions * len(KINDS) * len(MODES)
     print(f"N={config['size']} fixe ; threads={config['threads']} ; {count} simulations.", flush=True)
-    samples = int(config["parameters"]["timemax"] / config["parameters"]["dt"])
-    fields = len(range(0, samples, config["parameters"]["snap-time-interval"]))
-    nodes = (config["size"] * config["parameters"]["order"] + 1) ** 3
-    volume = snapshot_storage_bytes(nodes, fields) * repetitions * len(config["threads"])
+    volume = raw_run_bytes(config, config["size"], "snapshots", interval) * repetitions * len(config["threads"])
     print(f"Snapshots et maillages bruts écrits puis supprimés : environ {volume / 1e9:.2f} GB.", flush=True)
     # Reverse the thread sweep on alternate repetitions to limit order bias.
     for kind in KINDS:
@@ -199,7 +141,7 @@ def run_campaign(config_path, config, info, plt):
             for p in threads:
                 modes = MODES if repeat % 2 else tuple(reversed(MODES))
                 for mode in modes:
-                    directory = output / f"{kind}-p{p}-run{repeat:02d}-{mode}"
+                    directory = work / f"{kind}-p{p}-run{repeat:02d}-{mode}"
                     print(f"{kind} ; {p} threads ; essai {repeat}/{repetitions} ; {mode}", flush=True)
                     values, stats, actual_samples = execute(config, kind, mode, p, directory,
                                                            output / "receivers.txt", analyzer)
@@ -213,11 +155,11 @@ def run_campaign(config_path, config, info, plt):
                     records.append({"data": kind, "elements": config["size"], "threads": p,
                                     "mode": mode, "repeat": repeat, "samples": actual_samples, **values})
                     write_csv(output / "runs.csv", records)
-                    if mode == "ad-hoc":
-                        remove_raw_output(directory, kind)
+                    finish_trial(directory, output)
+    summary = scaling_summary(records)
+    write_csv(output / "summary.csv", summary)
     figures = output / "figures"
-    figures.mkdir()
-    plot_results(summarize(records), figures, config, plt)
+    plot_results(summary, figures, config, plt)
     print(f"Campagne terminée : {output}\nFigures : {figures}")
     return output
 
@@ -228,14 +170,14 @@ def main():
     args = parser.parse_args()
     try:
         config_path = args.config.resolve()
-        config = load_config(config_path)
+        config = load_config(config_path, "strong")
         resources = cpu_resources()
         limit = resources["physical_cores"] or len(resources["affinity_cpus"])
         if max(config["threads"]) > limit:
             raise ValueError(f"threads dépasse les {limit} cœurs disponibles détectés ; adapter la configuration")
         if resources["physical_cores"] is None:
             print("Topologie physique inconnue : vérifier les cœurs disponibles avant d'interpréter les résultats.")
-        info = environment(config["executable"])
+        info = environment(config, Path(config["storage"]["directory"]))
         if info["build"].get("CMAKE_BUILD_TYPE") != "Release":
             raise ValueError("Compilation Release non confirmée dans CMakeCache.txt ; configurer votre build en Release")
         # Probe initialization only; no physics or timed workflow is run here.
@@ -257,7 +199,7 @@ def main():
                     matplotlib=matplotlib.__version__, OMP_NUM_THREADS=config["threads"],
                     simulation_environment={str(p): recorded_settings(p) for p in config["threads"]},
                     analysis_environment=recorded_settings(1))
-        run_campaign(config_path, config, info, plt)
+        run_campaign(config, info, plt)
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, ImportError,
             subprocess.SubprocessError) as error:
         parser.exit(1, f"Erreur : {error}\n")
