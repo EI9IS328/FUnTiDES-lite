@@ -29,6 +29,13 @@ clean_build() {
     rm -rf -- "$BUILD_DIR"
 }
 
+# Prefer the CREMI toolkit when installed, otherwise keep the caller's environment.
+if [[ -x /usr/local/cuda-13.0/bin/nvcc ]]; then
+    export CUDA_HOME=/usr/local/cuda-13.0
+    export PATH="$CUDA_HOME/bin:$PATH"
+    export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 # Check dependencies and cleanup targets before changing any generated files.
 for program in cmake make c++ python3 nvcc nvidia-smi; do
     command -v "$program" >/dev/null || fail "Commande manquante : $program"
@@ -39,7 +46,7 @@ done
 check_directory "$BUILD_DIR"
 check_directory "$RESULTS_DIR"
 CMAKE_HELP=$(cmake --help)
-[[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour changer de compilateur dans build/."
+[[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour reconfigurer build/ avec CUDA."
 GPU_NAMES=$(nvidia-smi --query-gpu=name --format=csv,noheader)
 [[ -n "$GPU_NAMES" ]] || fail "Aucun GPU NVIDIA détecté pour la campagne complète."
 [[ ${CUDA_VISIBLE_DEVICES-unset} != "" && ${CUDA_VISIBLE_DEVICES-unset} != "-1" ]] || \
@@ -95,22 +102,20 @@ print("Prérequis Python, configurations et ressources CPU : OK", flush=True)
 PY
 
 build_backend() {
-    local backend="$1" compiler expected
-    local cuda=OFF
+    local backend="$1" expected=OpenMP cuda=OFF
     local -a configure_args=()
-    compiler=$(command -v c++)
-    expected=OpenMP
     if [[ "$backend" == cuda ]]; then
         cuda=ON
-        compiler="$NVCC_WRAPPER"
         expected=Cuda
-        # Reset compiler/cache metadata while keeping the same build directory.
+        # Clear the OpenMP cache and let Kokkos select its CUDA compiler launcher.
         configure_args+=(--fresh)
+    else
+        configure_args+=("-DCMAKE_CXX_COMPILER=$(command -v c++)")
     fi
     printf 'Compilation Release/Kokkos/%s\n' "$expected"
     cmake "${configure_args[@]}" -S "$PROJECT_ROOT" -B "$BUILD_DIR" -G "Unix Makefiles" \
         -DCMAKE_BUILD_TYPE=Release -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF \
-        -DENABLE_CUDA="$cuda" -DCOMPILE_SEM=ON -DCMAKE_CXX_COMPILER="$compiler"
+        -DENABLE_CUDA="$cuda" -DCOMPILE_SEM=ON
     cmake --build "$BUILD_DIR" --target semproxy --parallel 4
     local help_text
     help_text=$("$BUILD_DIR/bin/semproxy" --kokkos-num-threads=1 --help)
