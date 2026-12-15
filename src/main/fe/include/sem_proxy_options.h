@@ -39,6 +39,7 @@ class SemProxyOptions
   float slice_position_ = -1;
   std::string recepteur_file_ = "";
   int quantize_bits = 0;
+  bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
   bool rle = false;
   std::string rle_folder = "rle";
   
@@ -69,6 +70,8 @@ class SemProxyOptions
       throw std::runtime_error("quantize-bits must be 0, 8 or 16");
     if (quantize_bits != 0 && outputs == "sismograms")
       throw std::runtime_error("quantize-bits requires snapshot output");
+    if (rle_adaptive && (quantize_bits == 0 || !rle))
+      throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
     if ((is_snapshots_ || mode == "in-situ" || rle || quantize_bits != 0) &&
         snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
@@ -136,6 +139,9 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.recepteur_file_))(
         "quantize-bits", "Write quantized pressure snapshots with 8 or 16 bits (0 disables)",
         cxxopts::value<int>(o.quantize_bits))(
+        "rle-adaptive", "With --quantize-bits and --rle: write each snapshot "
+        "with RLE only when it is smaller than the plain codes",
+        cxxopts::value<bool>(o.rle_adaptive))(
         "rle", "Compress snapshots (every snap-time-interval steps) and "
         "sismograms with RLE",
         cxxopts::value<bool>(o.rle))(
