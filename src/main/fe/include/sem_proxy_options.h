@@ -18,6 +18,7 @@ class SemProxyOptions
   std::string mesh = "cartesian";
   std::string mode = "ad-hoc";
   std::string outputs = "both";
+  std::string histogram_edges_file;
   std::string extrema_backend;  // Empty preserves the existing automatic path.
   float dt = 0.001;
   float timemax = 1.5;
@@ -33,6 +34,9 @@ class SemProxyOptions
   bool is_snapshots_ = false;
   int snap_time_interval_ = 50;
   std::string snap_folder_ = ".";
+   bool is_slices_ = false;
+  std::string slice_plane_ = "xy";
+  float slice_position_ = -1;
   std::string recepteur_file_ = "";
   int quantize_bits = 0;
   bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
@@ -45,6 +49,8 @@ class SemProxyOptions
       throw std::runtime_error("mode must be ad-hoc or in-situ");
     if (outputs != "both" && outputs != "snapshots" && outputs != "sismograms")
       throw std::runtime_error("outputs must be both, snapshots or sismograms");
+    if (!histogram_edges_file.empty() && (mode != "in-situ" || outputs == "sismograms"))
+      throw std::runtime_error("histogram-edges requires in-situ snapshot analysis");
     if (!extrema_backend.empty())
     {
       if (extrema_backend != "cpu" && extrema_backend != "kokkos")
@@ -96,6 +102,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.mode))(
         "outputs", "Outputs/analyses to enable: both (default) | snapshots | sismograms",
         cxxopts::value<std::string>(o.outputs))(
+        "histogram-edges", "Text file with one pressure bin edge per line (in-situ snapshots)",
+        cxxopts::value<std::string>(o.histogram_edges_file))(
         "extrema-backend", "Measured snapshot extrema: cpu | kokkos (default: automatic, uninstrumented)",
         cxxopts::value<std::string>(o.extrema_backend))(
         "dt", "Time step selection in s (default = 0.001s)",
@@ -120,7 +128,13 @@ class SemProxyOptions
         "snap-time-interval", "Steps between snapshot writes (ad-hoc) or field analyses (in-situ)",
         cxxopts::value<int>(o.snap_time_interval_))(
         "snap-folder", "Directory for snapshot files",
-        cxxopts::value<std::string>(o.snap_folder_))(
+        cxxopts::value<std::string>(o.snap_folder_))(        
+        "is-slices", "Save 2D slices instead of full snapshots",
+        cxxopts::value<bool>(o.is_slices_))(
+        "slice-plane", "Slice plane: xy | xz | yz",
+        cxxopts::value<std::string>(o.slice_plane_))(
+        "slice-position", "Plane position (negative: domain middle)",
+        cxxopts::value<float>(o.slice_position_))(
         "recepteur", "File containing receiver positions",
         cxxopts::value<std::string>(o.recepteur_file_))(
         "quantize-bits", "Write quantized pressure snapshots with 8 or 16 bits (0 disables)",

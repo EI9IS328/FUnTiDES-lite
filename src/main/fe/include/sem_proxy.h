@@ -39,6 +39,8 @@ struct SemProxyMetrics
   double extrema_result_seconds = 0, extrema_total_seconds = 0;
   std::size_t extrema_input_bytes = 0, extrema_result_bytes = 0, extrema_calls = 0;
   double snapshot_analysis_seconds = 0;
+  double histogram_seconds = 0;
+  std::size_t histogram_count = 0;
   double sismogram_analysis_seconds = 0;
   double statistics_write_seconds = 0;
   double statistics_mb = 0;
@@ -115,6 +117,7 @@ class SEMproxy
   float find_cfl_dt(float cfl_factor);
 
   void saveSnapshot(int timestep);
+  void saveSlice(int timestep, const arrayReal& pressure);
 
   /**
    * @brief Compresses the current pressure field with RLE (TP3).
@@ -137,6 +140,7 @@ class SEMproxy
   SemProxyMetrics metrics_;
   bool is_in_situ_ = false;
   std::string extrema_backend_;
+  std::vector<double> histogram_edges_;
   bool process_snapshots_ = true;
   bool process_sismograms_ = true;
   int i1 = 0;
@@ -163,6 +167,12 @@ class SEMproxy
   bool rle_ = false;
   std::string rle_folder_;
   std::vector<float> rle_buffer_;
+
+  // slices
+  bool is_slices_ = false;
+  std::string slice_plane_;
+  float slice_position_ = -1;
+  std::vector<int> slice_nodes_;
 
   // physics
   bool isElastic_;

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <chrono>
 #include <stdexcept>
+#include <vector>
 
 // Extrema over all nodes of one pressure-field time buffer.
 struct PressureExtrema
@@ -25,6 +26,42 @@ inline void validatePressureField(const PressureArray& pressure, int timeIndex)
   if (timeIndex < 0 ||
       static_cast<std::size_t>(timeIndex) >= pressure.extent(1))
     throw std::invalid_argument("Pressure time index is out of range");
+}
+
+struct PressureHistogram
+{
+  std::vector<std::size_t> counts;
+  std::size_t below = 0;
+  std::size_t above = 0;
+};
+
+// Edges are validated once at startup. The caller synchronizes the pressure field.
+template <class PressureArray>
+inline PressureHistogram computePressureHistogramCPU(const PressureArray& pressure,
+                                                      int timeIndex,
+                                                      const std::vector<double>& edges)
+{
+  validatePressureField(pressure, timeIndex);
+  PressureHistogram result;
+  result.counts.resize(edges.size() - 1);
+  for (std::size_t node = 0; node < pressure.extent(0); ++node)
+  {
+    const double value = pressure(node, timeIndex);
+    if (!std::isfinite(value))
+      throw std::invalid_argument("Pressure must be finite");
+    if (value < edges.front())
+      ++result.below;
+    else if (value > edges.back())
+      ++result.above;
+    else
+    {
+      // NumPy uses [left, right) and includes the right edge of the final bin.
+      const auto first = edges.begin() + 1;
+      const auto next = std::upper_bound(first, edges.end() - 1, value);
+      ++result.counts[next - first];
+    }
+  }
+  return result;
 }
 
 // Host traversal for Vector storage or host-accessible Kokkos views.
