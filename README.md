@@ -564,6 +564,21 @@ mesure des caches et des E/S décrites pour le strong scaling s'appliquent aussi
 Cette étude par agrandissement du domaine complète le modèle demandé à
 l'étape 5 du TP2, qui considère un raffinement à domaine physique fixe.
 
+## TP3 : visualisation des coupes (PPM et vidéo)
+
+Coupe 2D du domaine, une image PPM tous les `--snap-time-interval` pas, puis
+assemblage en vidéo (ffmpeg requis) :
+
+```bash
+./build/bin/semproxy --ex 40 --ey 40 --ez 40 --timemax 1.0 \
+  --is-slices --slice-plane xy --snap-time-interval 10 --snap-folder slices
+python3 scripts/visualisation/make_video.py slices --out propagation.mp4 --fps 10
+```
+
+`--slice-plane` vaut `xy`, `xz` ou `yz` ; `--slice-position` fixe la position du
+plan (par défaut le milieu du domaine). Chaque pixel est interpolé
+bilinéairement à partir des quatre nœuds voisins de la coupe.
+
 ## TP3 : compression sans perte RLE
 
 Options (snapshots, même cadence `--snap-time-interval` que les autres sorties) :
