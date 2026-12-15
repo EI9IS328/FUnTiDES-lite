@@ -64,16 +64,11 @@ inline PressureHistogram computePressureHistogramCPU(const PressureArray& pressu
   return result;
 }
 
-// Host traversal for Vector storage or host-accessible Kokkos views.
+// The caller has validated the field and synchronized host access.
 template <class PressureArray>
-inline PressureExtrema computePressureExtremaCPU(const PressureArray& pressure,
-                                                 int timeIndex)
+inline PressureExtrema scanPressureExtremaCPU(const PressureArray& pressure,
+                                              int timeIndex)
 {
-  validatePressureField(pressure, timeIndex);
-#ifdef USE_KOKKOS
-  Kokkos::fence();  // Wait for pending kernels before accessing pressure on the host.
-#endif
-
   // Start from an actual value: the field may be entirely positive or negative.
   double minimum = pressure(0, timeIndex);
   double maximum = minimum;
@@ -89,49 +84,81 @@ inline PressureExtrema computePressureExtremaCPU(const PressureArray& pressure,
   return {minimum, maximum, std::max(std::abs(minimum), std::abs(maximum))};
 }
 
-// This implementation is compiled only when the project enables Kokkos.
+template <class PressureArray>
+inline PressureExtrema computePressureExtremaCPU(const PressureArray& pressure,
+                                                 int timeIndex)
+{
+  validatePressureField(pressure, timeIndex);
 #ifdef USE_KOKKOS
-// Parallel traversal on the configured Kokkos backend (OpenMP or CUDA).
+  Kokkos::fence();  // Wait for pending kernels before accessing pressure on the host.
+#endif
+  return scanPressureExtremaCPU(pressure, timeIndex);
+}
+
+#ifdef USE_KOKKOS
+// A single result avoids the host staging used by Kokkos combined reducers.
+struct PressureExtremaReduction
+{
+  struct value_type
+  {
+    double minimum, maximum;
+    int all_finite;
+  };
+
+  arrayReal field;
+  int time_index;
+
+  PROXY_HOST_DEVICE
+  void init(value_type& state) const
+  {
+    state.minimum = Kokkos::reduction_identity<double>::min();
+    state.maximum = Kokkos::reduction_identity<double>::max();
+    state.all_finite = 1;
+  }
+
+  PROXY_HOST_DEVICE
+  void join(value_type& dst, const value_type& src) const
+  {
+    if (src.minimum < dst.minimum) dst.minimum = src.minimum;
+    if (src.maximum > dst.maximum) dst.maximum = src.maximum;
+    dst.all_finite &= src.all_finite;
+  }
+
+  PROXY_HOST_DEVICE
+  void operator()(std::size_t node, value_type& state) const
+  {
+    const double value = field(node, time_index);
+    if (!Kokkos::isfinite(value))
+    {
+      state.all_finite = 0;
+      return;
+    }
+    if (value < state.minimum) state.minimum = value;
+    if (value > state.maximum) state.maximum = value;
+  }
+};
+
+inline PressureExtrema finalizePressureExtrema(const PressureExtremaReduction::value_type& state)
+{
+  if (!state.all_finite)
+    throw std::invalid_argument("Pressure must be finite");
+  return {state.minimum, state.maximum,
+          std::max(std::abs(state.minimum), std::abs(state.maximum))};
+}
+
 inline PressureExtrema computePressureExtremaKokkos(const arrayReal& pressure,
                                                     int timeIndex)
 {
   validatePressureField(pressure, timeIndex);
-  using MinMax = Kokkos::MinMax<double>;
-  // The reducers initialize these outputs and the corresponding local states.
-  MinMax::value_type extrema;
-  int all_finite;
-  const auto field = pressure;  // Shallow View copy for capture; no field data is copied.
-
-  // Reduce min/max and a finite-value flag together in a single field traversal.
+  PressureExtremaReduction::value_type state;
   Kokkos::parallel_reduce(
-                          "PressureExtrema",
-                          Kokkos::RangePolicy<Kokkos::IndexType<std::size_t>>(0, pressure.extent(0)),
-                          KOKKOS_LAMBDA(const std::size_t node, MinMax::value_type& local_extrema,
-                                        int& local_all_finite) {
-                            const double value = field(node, timeIndex);
-                            if (!Kokkos::isfinite(value))
-                              {
-                                local_all_finite = 0;
-                              }
-                            else
-                              {
-                                if (value < local_extrema.min_val) local_extrema.min_val = value;
-                                if (value > local_extrema.max_val) local_extrema.max_val = value;
-                              }
-                          },
-                          MinMax(extrema), Kokkos::LAnd<int>(all_finite));
-  Kokkos::fence();  // Explicit synchronization before reading the results on the host.
-
-  // Reject invalid values on the host: exceptions must not be thrown in the kernel.
-  if (!all_finite)
-    throw std::invalid_argument("Pressure must be finite");
-
-  return {extrema.min_val, extrema.max_val,
-          std::max(std::abs(extrema.min_val), std::abs(extrema.max_val))};
+      "PressureExtrema",
+      Kokkos::RangePolicy<Kokkos::IndexType<std::size_t>>(0, pressure.extent(0)),
+      PressureExtremaReduction{pressure, timeIndex}, state);
+  Kokkos::fence();
+  return finalizePressureExtrema(state);
 }
-#endif  // USE_KOKKOS
 
-#ifdef USE_KOKKOS
 // Experimental timings are independent of the full snapshot-analysis timer.
 struct MeasuredExtrema
 {
@@ -142,14 +169,16 @@ struct MeasuredExtrema
 
 class PressureExtremaWorkspace
 {
+#ifdef ENABLE_CUDA
+  // Keep the measured result on the GPU even when the field uses unified memory.
+  using Space = Kokkos::CudaSpace;
+#else
   using Space = Kokkos::DefaultExecutionSpace::memory_space;
-  using MinMax = Kokkos::MinMax<double, Space>;
-  using Finite = Kokkos::LAnd<int, Space>;
+#endif
+  using State = PressureExtremaReduction::value_type;
   Kokkos::View<float**, Kokkos::LayoutRight, Kokkos::HostSpace> host_field_;
-  typename MinMax::result_view_type device_extrema_;
-  typename Finite::result_view_type device_finite_;
-  Kokkos::View<typename MinMax::value_type, Kokkos::HostSpace> host_extrema_;
-  Kokkos::View<int, Kokkos::HostSpace> host_finite_;
+  Kokkos::View<State, Space> device_extrema_;
+  Kokkos::View<State, Kokkos::HostSpace> host_extrema_;
   bool on_cpu_;
 
  public:
@@ -160,10 +189,8 @@ class PressureExtremaWorkspace
       host_field_ = decltype(host_field_)("extrema_host_field", nodes, 1);
     else
     {
-      device_extrema_ = typename MinMax::result_view_type("extrema_device_result");
-      device_finite_ = typename Finite::result_view_type("extrema_device_finite");
+      device_extrema_ = decltype(device_extrema_)("extrema_device_result");
       host_extrema_ = decltype(host_extrema_)("extrema_host_result");
-      host_finite_ = decltype(host_finite_)("extrema_host_finite");
     }
   }
 
@@ -187,39 +214,24 @@ class PressureExtremaWorkspace
       result.prepare_seconds = seconds(prepare_start);
       result.input_bytes = pressure.extent(0) * sizeof(float);
       const auto compute_start = Clock::now();
-      result.values = computePressureExtremaCPU(host_field_, 0);
+      result.values = scanPressureExtremaCPU(host_field_, 0);
       result.compute_seconds = seconds(compute_start);
     }
     else
     {
-      const auto field = pressure;
       const auto compute_start = Clock::now();
-      // Device result views prevent an implicit host-result copy inside this timer.
       Kokkos::parallel_reduce(
           "MeasuredPressureExtrema",
           Kokkos::RangePolicy<Kokkos::IndexType<std::size_t>>(0, pressure.extent(0)),
-          KOKKOS_LAMBDA(const std::size_t node, typename MinMax::value_type& extrema,
-                        int& finite) {
-            const double value = field(node, time_index);
-            if (!Kokkos::isfinite(value)) finite = 0;
-            else
-            {
-              if (value < extrema.min_val) extrema.min_val = value;
-              if (value > extrema.max_val) extrema.max_val = value;
-            }
-          }, MinMax(device_extrema_), Finite(device_finite_));
+          PressureExtremaReduction{pressure, time_index}, device_extrema_);
       Kokkos::fence();
       result.compute_seconds = seconds(compute_start);
       const auto result_start = Clock::now();
       Kokkos::deep_copy(host_extrema_, device_extrema_);
-      Kokkos::deep_copy(host_finite_, device_finite_);
       Kokkos::fence();
-      if (!host_finite_()) throw std::invalid_argument("Pressure must be finite");
-      const auto extrema = host_extrema_();
-      result.values = {extrema.min_val, extrema.max_val,
-                      std::max(std::abs(extrema.min_val), std::abs(extrema.max_val))};
+      result.values = finalizePressureExtrema(host_extrema_());
       result.result_seconds = seconds(result_start);
-      result.result_bytes = sizeof(typename MinMax::value_type) + sizeof(int);
+      result.result_bytes = sizeof(State);  // Include any padding in the copied object.
     }
     result.total_seconds = seconds(total_start);
     return result;
