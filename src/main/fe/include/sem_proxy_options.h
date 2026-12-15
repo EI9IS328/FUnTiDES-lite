@@ -18,6 +18,7 @@ class SemProxyOptions
   std::string mesh = "cartesian";
   std::string mode = "ad-hoc";
   std::string outputs = "both";
+  std::string histogram_edges_file;
   std::string extrema_backend;  // Empty preserves the existing automatic path.
   float dt = 0.001;
   float timemax = 1.5;
@@ -47,6 +48,8 @@ class SemProxyOptions
       throw std::runtime_error("mode must be ad-hoc or in-situ");
     if (outputs != "both" && outputs != "snapshots" && outputs != "sismograms")
       throw std::runtime_error("outputs must be both, snapshots or sismograms");
+    if (!histogram_edges_file.empty() && (mode != "in-situ" || outputs == "sismograms"))
+      throw std::runtime_error("histogram-edges requires in-situ snapshot analysis");
     if (!extrema_backend.empty())
     {
       if (extrema_backend != "cpu" && extrema_backend != "kokkos")
@@ -96,6 +99,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.mode))(
         "outputs", "Outputs/analyses to enable: both (default) | snapshots | sismograms",
         cxxopts::value<std::string>(o.outputs))(
+        "histogram-edges", "Text file with one pressure bin edge per line (in-situ snapshots)",
+        cxxopts::value<std::string>(o.histogram_edges_file))(
         "extrema-backend", "Measured snapshot extrema: cpu | kokkos (default: automatic, uninstrumented)",
         cxxopts::value<std::string>(o.extrema_backend))(
         "dt", "Time step selection in s (default = 0.001s)",

@@ -26,8 +26,48 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <locale>
 
 using namespace SourceAndReceiverUtils;
+
+static std::vector<double> readHistogramEdges(const std::string& path)
+{
+  std::ifstream input(path);
+  if (!input) throw std::runtime_error("Cannot open histogram edges: " + path);
+  std::vector<double> edges;
+  std::string line;
+  while (std::getline(input, line))
+  {
+    std::istringstream row(line);
+    row.imbue(std::locale::classic());
+    row >> std::ws;
+    if (row.eof()) continue;
+    double edge;
+    if (!(row >> edge) || !std::isfinite(edge))
+      throw std::runtime_error("Expected a finite histogram edge: " + path);
+    row >> std::ws;
+    if (!row.eof())
+      throw std::runtime_error("Expected one histogram edge per line: " + path);
+    if (!edges.empty() && (edge <= edges.back() || !std::isfinite(edge - edges.back())))
+      throw std::runtime_error("Histogram edges must be increasing with finite widths: " + path);
+    edges.push_back(edge);
+  }
+  if (!input.eof() || input.bad() || edges.size() < 2)
+    throw std::runtime_error("Expected at least two readable histogram edges: " + path);
+  return edges;
+}
+
+template <class T>
+static void writeHistogramArray(std::ostream& output, const std::vector<T>& values)
+{
+  output << '[';
+  for (std::size_t index = 0; index < values.size(); ++index)
+  {
+    if (index != 0) output << ", ";
+    output << values[index];
+  }
+  output << ']';
+}
 
 // Shared field names for snapshot and receiver results, matching analyze.py.
 static void writePressureStatistics(std::ostream& output,
@@ -39,11 +79,13 @@ static void writePressureStatistics(std::ostream& output,
          << "        \"maximum_absolute_pressure\": "
          << extrema.maximum_absolute_pressure << ",\n"
          << "        \"mean_pressure\": " << moments.mean_pressure << ",\n"
-         << "        \"pressure_variance\": " << moments.pressure_variance << "\n";
+         << "        \"pressure_variance\": " << moments.pressure_variance;
 }
 
 SEMproxy::SEMproxy(const SemProxyOptions& opt)
 {
+  if (!opt.histogram_edges_file.empty())
+    histogram_edges_ = readHistogramEdges(opt.histogram_edges_file);
   is_in_situ_ = opt.mode == "in-situ";
   extrema_backend_ = opt.extrema_backend;
   process_snapshots_ = opt.outputs != "sismograms";
@@ -276,7 +318,16 @@ void SEMproxy::run()
     if (!statistics) throw std::runtime_error("Cannot open in-situ statistics file");
     statistics << std::setprecision(17) << "{\n  \"snapshots\": ";
     if (process_snapshots_)
-      statistics << "{\n    \"per_snapshot\": [";
+    {
+      statistics << "{\n";
+      if (!histogram_edges_.empty())
+      {
+        statistics << "    \"histogram_edges\": ";
+        writeHistogramArray(statistics, histogram_edges_);
+        statistics << ",\n";
+      }
+      statistics << "    \"per_snapshot\": [";
+    }
     else
       statistics << "null";
     if (!statistics) throw std::runtime_error("Cannot write in-situ statistics file");
@@ -331,6 +382,15 @@ void SEMproxy::run()
         global_extrema.maximum_absolute_pressure =
             std::max(global_extrema.maximum_absolute_pressure, extrema.maximum_absolute_pressure);
       }
+      PressureHistogram histogram;
+      if (!histogram_edges_.empty())
+      {
+        const auto startHistogramTime = Clock::now();
+        histogram = computePressureHistogramCPU(solverData.m_pnGlobal, i1, histogram_edges_);
+        metrics_.histogram_seconds +=
+            std::chrono::duration<double>(Clock::now() - startHistogramTime).count();
+        ++metrics_.histogram_count;
+      }
       metrics_.snapshot_analysis_seconds +=
           std::chrono::duration<double>(Clock::now() - startAnalysisTime).count();
 
@@ -342,7 +402,14 @@ void SEMproxy::run()
                  << (indexTimeSample + 1) * static_cast<double>(dt_) << ",\n"
                  << "        \"node_count\": " << m_mesh->getNumberOfNodes() << ",\n";
       writePressureStatistics(statistics, extrema, moments);
-      statistics << "      }";
+      if (!histogram_edges_.empty())
+      {
+        statistics << ",\n        \"histogram\": {\"counts\": ";
+        writeHistogramArray(statistics, histogram.counts);
+        statistics << ", \"below\": " << histogram.below << ", \"above\": " << histogram.above
+                   << '}';
+      }
+      statistics << "\n      }";
       if (!statistics) throw std::runtime_error("Cannot write in-situ statistics file");
       metrics_.statistics_write_seconds +=
           std::chrono::duration<double>(Clock::now() - startWriteTime).count();
@@ -514,7 +581,7 @@ void SEMproxy::run()
       statistics << "      {\n        \"receiver_index\": " << r << ",\n"
                  << "        \"sample_count\": " << receiver_moments[r].count << ",\n";
       writePressureStatistics(statistics, receiver_extrema[r], receiver_results[r]);
-      statistics << "      }";
+      statistics << "\n      }";
     }
     if (process_sismograms_)
       statistics << "\n    ]\n  }";

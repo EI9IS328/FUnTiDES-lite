@@ -46,7 +46,11 @@ static void saveMetrics(const SemProxyMetrics& metrics)
   {
     output << "{\n"
            << "    \"snapshots\": {\"analysis_seconds\": "
-           << metrics.snapshot_analysis_seconds << "},\n"
+           << metrics.snapshot_analysis_seconds;
+    if (metrics.histogram_count)
+      output << ", \"histogram_seconds\": " << metrics.histogram_seconds
+             << ", \"histogram_count\": " << metrics.histogram_count;
+    output << "},\n"
            << "    \"sismograms\": {\"analysis_seconds\": "
            << metrics.sismogram_analysis_seconds << "},\n"
            << "    \"output_file\": {\"write_seconds\": "
@@ -161,22 +165,22 @@ int main(int argc, char *argv[])
     try
     {
       opt.validate();
+      cout << "+==================================+" << endl;
+      cout << "| Initializing SEM Application ... |" << endl;
+      cout << "+==================================+\n" << endl;
+
+      SEMproxy semsim(opt);
+      compute_loop(semsim);
+      metrics = semsim.getMetrics();
     }
     catch (const std::exception &e)
     {
-      // your error path (no help printing here)
-      std::cerr << "Invalid options: " << e.what() << "\n";
+      std::cerr << "SEM proxy: " << e.what() << "\n";
+#ifdef USE_KOKKOS
+      Kokkos::finalize();
+#endif
       return 1;
     }
-
-    cout << "+==================================+" << endl;
-    cout << "| Initializing SEM Application ... |" << endl;
-    cout << "+==================================+\n" << endl;
-
-    SEMproxy semsim(opt);
-
-    compute_loop(semsim);
-    metrics = semsim.getMetrics();
 
 #ifdef USE_KOKKOS
   }
