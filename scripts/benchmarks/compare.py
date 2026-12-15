@@ -119,18 +119,25 @@ def compare_statistics(a, b, kind, case, size, repeat):
     return result
 
 
-def precision_row(dense, sparse, case, size, interval, samples):
+def precision_row(dense, case, size, interval, samples):
+    """Isolate sampling error on one trajectory, starting at solver index zero."""
     full = dense["snapshots"]["per_snapshot"]
-    rows = sparse["snapshots"]["per_snapshot"]
-    if ([r["timestep_index"] for r in full] != list(range(samples)) or
-            [r["timestep_index"] for r in rows] != list(range(0, samples, interval))):
+    if not full or [r["timestep_index"] for r in full] != list(range(samples)):
         raise ValueError("Référence temporelle incompatible")
+    rows = full[::interval]
+    reference_peak = max(r["maximum_absolute_pressure"] for r in full)
+    peak = max(r["maximum_absolute_pressure"] for r in rows)
+    reference_mean = fmean(r["mean_pressure"] for r in full)
+    mean = fmean(r["mean_pressure"] for r in rows)
     return {"case": case, "elements": size, "interval_steps": interval,
+            "source": "in-situ" if interval == 1 else "subsampled-in-situ",
             "analyzed_snapshots": len(rows), "reference_snapshots": len(full),
-            "maximum_absolute_pressure": max(r["maximum_absolute_pressure"] for r in rows),
-            "reference_maximum_absolute_pressure": max(r["maximum_absolute_pressure"] for r in full),
-            "temporal_mean_pressure": fmean(r["mean_pressure"] for r in rows),
-            "reference_temporal_mean_pressure": fmean(r["mean_pressure"] for r in full)}
+            "maximum_absolute_pressure": peak,
+            "reference_maximum_absolute_pressure": reference_peak,
+            "peak_loss_percent": 100 * (reference_peak - peak) / reference_peak if reference_peak else None,
+            "temporal_mean_pressure": mean,
+            "reference_temporal_mean_pressure": reference_mean,
+            "temporal_mean_absolute_error": abs(mean - reference_mean)}
 
 
 def comparison_summary(records):
@@ -214,6 +221,31 @@ def plot_peak(dense, sparse, size, k, output, plt):
     fig.savefig(output/f"peak_evolution_n{size}.svg"); plt.close(fig)
 
 
+def plot_precision(precision, output, plt):
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.8), constrained_layout=True)
+    intervals = sorted({row["interval_steps"] for row in precision})
+    for ax, metric, label in zip(axes, ("peak_loss_percent", "temporal_mean_absolute_error"),
+                                 ("Perte du maximum de |p| (%)",
+                                  "Écart absolu de la moyenne temporelle (unités de pression)")):
+        for case, marker in zip(CASES, ("o", "s", "^")):
+            rows = sorted((r for r in precision if r["case"] == case), key=lambda r: r["interval_steps"])
+            if not rows:
+                continue
+            name = f"{case} (N = {rows[0]['elements']})"
+            if rows[0][metric] is None:
+                name += " — pic de référence nul, perte indéfinie"
+            ax.plot([r["interval_steps"] for r in rows], [r[metric] for r in rows],
+                    marker=marker, label=name)
+        ax.set(xlabel="Intervalle k (pas de temps)", ylabel=label, xticks=intervals)
+        ax.set_ylim(bottom=0)
+        ax.grid(alpha=.25)
+        ax.legend()
+    fig.suptitle("Effet de la cadence des snapshots sur une même simulation par taille\n"
+                 "Statistiques in-situ aux indices 0, k, 2k… comparées à tous les pas")
+    fig.savefig(output / "temporal_precision.svg")
+    plt.close(fig)
+
+
 def html_table(headers, rows):
     def cell(value):
         return escape(f"{value:.8g}" if isinstance(value,float) else str(value))
@@ -229,13 +261,12 @@ def write_html(output, summary, validation, precision, config):
         ([kind,n,mode,m["workflow_seconds"],m["raw_mb"],m["statistics_mb"]] for (kind,n,mode),m in sorted(groups.items())))
     operations=html_table(("Données","N","Mode","Lecture brute (s)","Calcul des statistiques (s)","Écriture brute (s)","Écriture des statistiques (s)"),
         ([kind,n,mode,*[m[key] for key in ("read_seconds","analysis_seconds","write_raw_seconds","write_statistics_seconds")]] for (kind,n,mode),m in sorted(groups.items())))
-    quality=[]
-    for n in sorted({r["elements"] for r in precision}):
-        rows=sorted((r for r in precision if r["elements"]==n),key=lambda r:r["interval_steps"])
-        first=rows[0]
-        quality.append([n,"in-situ — référence",1,first["reference_snapshots"],first["reference_maximum_absolute_pressure"],first["reference_temporal_mean_pressure"]])
-        quality.extend([n,"ad-hoc",r["interval_steps"],r["analyzed_snapshots"],r["maximum_absolute_pressure"],r["temporal_mean_pressure"]] for r in rows)
-    snapshots=html_table(("N","Mode","Intervalle k","Champs analysés","Pic absolu de pression","Moyenne temporelle de la moyenne spatiale"),quality)
+    snapshots = html_table(
+        ("N", "Intervalle k", "Instants retenus", "Maximum de |p|", "Perte du pic (%)",
+         "Moyenne temporelle de la moyenne spatiale", "Écart absolu de la moyenne"),
+        ([r["elements"], r["interval_steps"], r["analyzed_snapshots"], r["maximum_absolute_pressure"],
+          r["peak_loss_percent"] if r["peak_loss_percent"] is not None else "Indéfinie (pic nul)",
+          r["temporal_mean_pressure"], r["temporal_mean_absolute_error"]] for r in precision))
     names=dict(zip(FIELDS,("Minimum","Maximum","Maximum absolu","Moyenne","Variance")))
     signals=html_table(("N","Récepteur (index 0…)","Statistique","Ad-hoc","In-situ"),
         ([r["elements"],r["index"],names[r["statistic"]],r["ad_hoc"],r["in_situ"]]
@@ -252,11 +283,15 @@ def write_html(output, summary, validation, precision, config):
           "<p>0 signifie une opération absente. Lecture en mémoire incluse dans le calcul. "
           "Écriture brute incluant la préparation de sortie. MB = 1 000 000 octets ; logs et rapports exclus.</p>"
           "<h2>3. Qualité des snapshots selon leur fréquence</h2>"+snapshots+
-          "<p>Une exécution par intervalle, hors médianes des temps. La moyenne temporelle est la moyenne "
-          "des pressions moyennes spatiales des instants retenus. Ces valeurs sont signées. Les écarts "
-          "peuvent inclure des différences numériques entre exécutions. La référence n'est pas une solution physique exacte.</p>"
+          "<p>Pour chaque taille de référence, une simulation in-situ à k = 1 fournit les statistiques "
+          "de tous les pas, hors médianes des temps. Les indices 0, k, 2k… reproduisent la cadence "
+          "ad-hoc sur la même trajectoire. Les écarts mesurent le seul effet de cet échantillonnage. "
+          "La moyenne utilise les pressions moyennes signées des instants retenus. "
+          "Les figures d’évolution du pic utilisent le premier essai ad-hoc réel et la référence in-situ.</p>"
           "<h2>4. Statistiques des sismogrammes — premier essai</h2>"+signals+
-          "<p>La variance est en unités de pression au carré, les autres statistiques en unités de pression. "
+          "<p>Les deux modes échantillonnent les récepteurs à chaque pas. La cadence des snapshots "
+          "ne modifie donc pas ces signaux. La variance est en unités de pression au carré, "
+          "les autres statistiques en unités de pression. "
           "Les valeurs de chaque essai et les écarts absolus sont dans validation.csv. Aucun seuil d'acceptation. "
           "Python/NumPy et C++/Kokkos peuvent avoir des coûts de calcul différents. "
           "Les transferts GPU/hôte ne sont pas isolés par les chronomètres actuels.</p></html>")
@@ -482,7 +517,7 @@ def main():
         repetitions = config["repetitions"]
         k = config["parameters"]["snap-time-interval"]
         references = sum(case in CASES for case, _ in selected)
-        precision_runs = references * len(config["precision_intervals"]) if "snapshots" in args.data else 0
+        precision_runs = references if "snapshots" in args.data else 0
         print(f"Tailles : {selected} ; types : {args.data} ; essais : {repetitions}")
         timed_runs = len(selected) * 2 * repetitions * len(args.data)
         print(f"Simulations prévues : {timed_runs} chronométrées et {precision_runs} pour la précision")
@@ -498,7 +533,8 @@ def main():
         records=[]; validation=[]; precision=[]; peak_inputs=[]
         for case,n in selected:
             for kind in args.data:
-                first=None
+                first = None
+                first_samples = None
                 for repeat in range(1,repetitions+1):
                     pair={}
                     modes=("ad-hoc","in-situ") if repeat%2 else ("in-situ","ad-hoc")
@@ -506,10 +542,12 @@ def main():
                         directory=work/f"{case}-n{n}-{kind}-run{repeat:02d}-{mode}"
                         print(f"{case} N={n} {kind} essai {repeat}/{repetitions} : {mode}",flush=True)
                         values,stats,samples=execute(config,n,kind,mode,k,directory,receivers,analyzer)
+                        if repeat == 1 and mode == "ad-hoc":
+                            first = stats
+                            first_samples = samples
                         records.append({"data":kind,"case":case,"elements":n,"mode":mode,"repeat":repeat,"samples":samples,"measurements":values})
                         pair[mode]=stats
                     validation.extend(compare_statistics(pair["ad-hoc"],pair["in-situ"],kind,case,n,repeat))
-                    if repeat==1: first=pair["ad-hoc"]
                     save_results(output,records,validation,precision)
                     for mode in modes:
                         finish_trial(work / f"{case}-n{n}-{kind}-run{repeat:02d}-{mode}", output)
@@ -517,23 +555,20 @@ def main():
                     print(f"{case} N={n} : référence in-situ à chaque pas",flush=True)
                     reference = work / f"{case}-n{n}-precision-reference"
                     _,dense,dense_samples=execute(config,n,kind,"in-situ",1,reference,receivers,analyzer)
+                    if dense_samples != first_samples:
+                        raise ValueError("Nombre de pas différent entre la référence et les essais")
                     peak_inputs.append((dense,first,n,k))
                     for interval in sorted(config["precision_intervals"]):
-                        sparse=first
-                        if interval!=k:
-                            print(f"{case} N={n} : précision ad-hoc k={interval}",flush=True)
-                            trial = work / f"{case}-n{n}-precision-ad-hoc-k{interval}"
-                            _,sparse,_=execute(config,n,kind,"ad-hoc",interval,trial,receivers,analyzer)
-                        precision.append(precision_row(dense,sparse,case,n,interval,dense_samples))
-                        save_results(output,records,validation,precision)
-                        if interval!=k:
-                            finish_trial(trial, output)
+                        precision.append(precision_row(dense, case, n, interval, dense_samples))
+                    save_results(output,records,validation,precision)
                     finish_trial(reference, output)
         summary=save_results(output,records,validation,precision)
         figures = output / "figures"
         plot_results(summary,figures,config,plt)
         for dense,sparse,n,k in peak_inputs:
             plot_peak(dense,sparse,n,k,figures,plt)
+        if precision:
+            plot_precision(precision, figures, plt)
         write_html(output,summary,validation,precision,config)
         finish_campaign(output, work, timed_runs)
         print(f"Campagne terminée. Tableaux : {output} ; figures : {figures}")

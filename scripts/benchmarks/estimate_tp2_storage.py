@@ -53,8 +53,9 @@ def main():
                   f"{row['peak_bytes']/1e9:15.5f}")
         print(f"{'TOTAL TP2':31} {snapshots/1e9:15.5f} "
               f"{signals/1e9:14.5f} {(snapshots+signals)/1e9:17.5f}")
-        print("GB = 1 000 000 000 octets. Répétitions et sorties de précision incluses.")
-        print("Volumes snapshots : mesh.bin écrit une fois par essai, puis pressions float32 seules.")
+        print("GB = 1 000 000 000 octets. Toutes les répétitions sont incluses.")
+        print("Chaque essai ad-hoc avec snapshots écrit mesh.bin une fois, puis les pressions float32.")
+        print("La précision temporelle utilise les statistiques in-situ à chaque pas, sans binaire supplémentaire.")
         peak = max(row["peak_bytes"] for row in rows)
         print(f"PIC BRUT GLOBAL : {peak/1e9:.5f} GB (maximum, pas somme des pics).")
         config = load_config(Path(__file__).with_name("config.json"), check_executable=False)

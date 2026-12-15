@@ -5,7 +5,7 @@ from ctypes import c_float
 import math
 from pathlib import Path
 
-from common import CASES, get_sizes, load_config
+from common import get_sizes, load_config
 
 
 def positive_integer(value, name):
@@ -58,7 +58,7 @@ def raw_run_bytes(config, size, kind, interval, *, extra_step=False):
 
 
 def estimate(config_path, cases, data):
-    """TP1 writes both outputs together. TP2 also runs precision trials at S/M/L."""
+    """Only timed ad-hoc trials write binaries. TP1 writes both outputs together."""
     tp1 = config_path.name == "config.json"
     config = load_config(config_path, None if tp1 else "compare", check_executable=False)
     params = config["parameters"]
@@ -69,15 +69,11 @@ def estimate(config_path, cases, data):
     rows = []
     for case, size in get_sizes(config, cases):
         nodes = (params["order"] * size + 1) ** 3
-        intervals = []
-        if "snapshots" in data:
-            intervals = [cadence] * repetitions
-            if not tp1 and case in CASES:
-                intervals.extend(k for k in config["precision_intervals"] if k != cadence)
-        snapshots = sum(len(range(0, steps, k)) for k in intervals)
-        mesh_bytes = 12 * nodes * len(intervals)
+        fields = len(range(0, steps, cadence)) if "snapshots" in data else 0
+        snapshots = fields * repetitions
+        mesh_bytes = 12 * nodes * repetitions if fields else 0
         signal = 8 + 4 * steps * (receivers + 1) if receivers else 0
-        largest = snapshot_storage_bytes(nodes, len(range(0, steps, min(intervals)))) if intervals else 0
+        largest = snapshot_storage_bytes(nodes, fields)
         rows.append({
             "case": case, "size": size, "nodes": nodes,
             "snapshot_bytes": 4 * nodes, "snapshot_count": snapshots,
