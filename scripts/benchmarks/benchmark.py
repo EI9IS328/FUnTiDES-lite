@@ -11,6 +11,7 @@ import shutil
 from statistics import median
 import subprocess
 import sys
+from time import perf_counter
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -110,7 +111,36 @@ def run_command(command, directory, name):
             raise RuntimeError(f"Échec de {name} ; consulter {log_path}") from error
 
 
-def read_metrics(path):
+def check_volumes(directory, sim, expected_nodes):
+    """Validate the TP1 binary files in bytes, outside the timed workflow."""
+    for key in ("node_count", "snapshot_count", "snapshot_interval", "sample_count", "receiver_count"):
+        if type(sim.get(key)) is not int or sim[key] <= 0:
+            raise ValueError(f"{key} absent ou invalide dans {directory} (recompiler semproxy)")
+    nodes = sim["node_count"]
+    steps = range(0, sim["sample_count"], sim["snapshot_interval"])
+    folder = directory / "snapshots"
+    if nodes != expected_nodes or sim["snapshot_count"] != len(steps):
+        raise ValueError(f"Nombre de nœuds ou de snapshots incohérent dans {directory}")
+    if {p.name for p in folder.glob("snapshot_*.bin")} != {f"snapshot_{i}.bin" for i in steps}:
+        raise ValueError(f"Indices de snapshots incorrects dans {folder}")
+    if (folder / "mesh.bin").stat().st_size != 12 * nodes:
+        raise ValueError(f"Taille du maillage incorrecte dans {folder}")
+    for step in steps:
+        snapshot = folder / f"snapshot_{step}.bin"
+        if snapshot.stat().st_size != 4 * nodes:
+            raise ValueError(f"Taille du snapshot incorrecte dans {snapshot}")
+
+    snapshot_bytes = nodes * (12 + 4 * len(steps))
+    sismogram_bytes = 8 + 4 * sim["sample_count"] * (sim["receiver_count"] + 1)
+    if (directory / "sismos.bin").stat().st_size != sismogram_bytes:
+        raise ValueError(f"Taille des sismogrammes incorrecte dans {directory}")
+    if (round(sim["snapshot_mb"] * 1e6) != snapshot_bytes or
+            round(sim["sismogram_mb"] * 1e6) != sismogram_bytes):
+        raise ValueError(f"Volumes de metrics.json incohérents dans {directory}")
+    return snapshot_bytes, sismogram_bytes
+
+
+def read_metrics(path, workflow_seconds, expected_nodes):
     report = json.loads(path.read_text(encoding="utf-8"))
     values = {}
     for name, parts in METRICS.items():
@@ -120,13 +150,32 @@ def read_metrics(path):
         if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
             raise ValueError(f"Mesure absente ou invalide : {name} dans {path}")
         values[name] = value
-    if values["compute_seconds"] <= 0:
-        raise ValueError(f"Temps de calcul nul dans {path}")
-    # E/S = écritures de simulation + lectures Python ; pas l'analyse ni le rendu.
-    values["io_compute_ratio"] = sum(values[name] for name in (
+    if not math.isfinite(workflow_seconds) or workflow_seconds <= 0:
+        raise ValueError(f"Durée du workflow invalide dans {path}")
+    for name in ("compute_seconds", "snapshot_write_seconds", "snapshots_read_seconds"):
+        if values[name] <= 0:
+            raise ValueError(f"Durée nulle pour {name} dans {path}")
+    snapshot_bytes, sismogram_bytes = check_volumes(path.parent, report["simulation"], expected_nodes)
+    # Binary data only. Mesh I/O is included once, SVG output belongs to rendering.
+    io_seconds = sum(values[name] for name in (
         "snapshot_write_seconds", "sismogram_write_seconds",
         "snapshots_read_seconds", "sismos_read_seconds",
-    )) / values["compute_seconds"]
+    ))
+    workflow = {
+        "workflow_seconds": workflow_seconds,
+        "io_seconds": io_seconds,
+        "io_compute_ratio": io_seconds / values["compute_seconds"],
+        "io_share_percent": 100 * io_seconds / workflow_seconds,
+        "total_mb": values["snapshot_mb"] + values["sismogram_mb"],
+        "theoretical_snapshot_mb": snapshot_bytes / 1e6,
+        "theoretical_sismogram_mb": sismogram_bytes / 1e6,
+        # Effective application throughput in decimal GB/s, including buffering.
+        "snapshot_write_gbps": values["snapshot_mb"] / 1000 / values["snapshot_write_seconds"],
+        "snapshot_read_gbps": values["snapshot_mb"] / 1000 / values["snapshots_read_seconds"],
+    }
+    report["ad_hoc"]["workflow"] = workflow
+    path.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+    values.update(workflow)
     return values
 
 
@@ -142,40 +191,76 @@ def summarize(records, config, output):
                 values = [record[name] for record in records[case]]
                 stats = (median(values), min(values), max(values))
                 summary[case][name] = stats
-                unit = "MB" if name.endswith("_mb") else (
-                    "ratio" if name == "io_compute_ratio" else "s"
-                )
+                unit = {"mb": "MB", "seconds": "s", "ratio": "ratio",
+                        "percent": "%", "gbps": "GB/s"}[name.rsplit("_", 1)[-1]]
                 writer.writerow([case, nodes, name, *stats, unit])
     return summary
 
 
 def plot_summary(summary, config, output, plt):
-    nodes = [(config["sizes"][case] * config["parameters"]["order"] + 1) ** 3
-             for case in ("S", "M", "L")]
-    groups = (
-        ("times.svg", [name for name in METRICS
-                       if name.endswith("_seconds") and name != "total_seconds"],
-         "Temps par étape (s)"),
-        ("volumes.svg", ["snapshot_mb", "sismogram_mb"], "Volume écrit (MB)"),
-        ("io_compute.svg", ["io_compute_ratio"], "Temps E/S / temps de calcul"),
-    )
-    for filename, names, ylabel in groups:
-        fig, ax = plt.subplots(figsize=(9, 5))
-        for name in names:
-            stats = [summary[case][name] for case in ("S", "M", "L")]
-            middle = [row[0] for row in stats]
-            errors = [[row[0] - row[1] for row in stats],
-                      [row[2] - row[0] for row in stats]]
-            ax.errorbar(nodes, middle, yerr=errors, marker="o", capsize=3, label=name)
-        ax.set(xlabel="Nombre de nœuds", ylabel=ylabel)
+    cases = ("S", "M", "L")
+    nodes = [(config["sizes"][case] * config["parameters"]["order"] + 1) ** 3 for case in cases]
+
+    def medians(name):
+        return [summary[case][name][0] for case in cases]
+
+    def format_axis(ax, title, ylabel, log_y=False):
+        ax.set(title=title, xlabel="Nombre de nœuds", ylabel=ylabel)
         ax.set_xscale("log")
-        if filename == "times.svg":
+        if log_y:
             ax.set_yscale("log")
-        ax.grid(True)
-        ax.legend(fontsize="small")
+        ax.grid(True, alpha=0.25)
+        if ax.get_legend_handles_labels()[1]:
+            ax.legend(fontsize="small")
+
+    def save(fig, filename):
         fig.tight_layout()
         fig.savefig(output / filename)
         plt.close(fig)
+
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
+    for metric, label in (("workflow_seconds", "Workflow complet"),
+                          ("total_seconds", "Simulation C++"), ("compute_seconds", "Calcul")):
+        axes[0].plot(nodes, medians(metric), "o-", label=label)
+    format_axis(axes[0], "Durées globales", "Temps médian (s)", log_y=True)
+    for ax, title, write, read in (
+        (axes[1], "Snapshots", "snapshot", "snapshots"),
+        (axes[2], "Sismogrammes", "sismogram", "sismos"),
+    ):
+        for metric, label in ((f"{write}_write_seconds", "Écriture binaire"),
+                              (f"{read}_read_seconds", "Lecture binaire"),
+                              (f"{read}_analysis_seconds", "Préparation"),
+                              (f"{read}_visualization_seconds", "Rendu et sauvegarde SVG")):
+            ax.plot(nodes, medians(metric), "o-", label=label)
+        format_axis(ax, title, "Temps médian (s)", log_y=True)
+    save(fig, "workflow_times.svg")
+
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(nodes, medians("io_share_percent"), "o-")
+    ax.set_ylim(bottom=0)
+    format_axis(ax, "Part des E/S binaires dans le workflow ad-hoc", "Part médiane (%)")
+    save(fig, "io_share.svg")
+
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(nodes, medians("snapshot_mb"), "o-", label="Snapshots avec maillage")
+    ax.plot(nodes, medians("sismogram_mb"), "s-", label="Sismogrammes")
+    format_axis(ax, "Volumes binaires écrits", "Volume (MB)", log_y=True)
+    save(fig, "volumes.svg")
+
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    for key, label, color in (("snapshot", "Snapshots", "C0"), ("sismogram", "Sismogrammes", "C1")):
+        ax.plot(nodes, medians(f"theoretical_{key}_mb"), color=color, label=f"{label} · modèle")
+        ax.plot(nodes, medians(f"{key}_mb"), "o", color=color, fillstyle="none",
+                markersize=9, label=f"{label} · mesures")
+    format_axis(ax, "Modèle de stockage et volumes mesurés", "Volume (MB)", log_y=True)
+    save(fig, "volume_model.svg")
+
+    fig, ax = plt.subplots(figsize=(8, 4.5))
+    ax.plot(nodes, medians("snapshot_write_gbps"), "o-", label="Écriture")
+    ax.plot(nodes, medians("snapshot_read_gbps"), "s-", label="Lecture")
+    ax.set_ylim(bottom=0)
+    format_axis(ax, "Débits effectifs des snapshots avec maillage", "Débit médian (GB/s)")
+    save(fig, "throughput.svg")
 
 
 def main():
@@ -213,12 +298,15 @@ def main():
                     command.extend([f"--{name}", str(value)])
                 command.extend(["--recepteur", config["receivers"],
                                 "--is-snapshots", "--snap-folder", "snapshots"])
+                start = perf_counter()
                 run_command(command, directory, "simulation")
                 run_command([sys.executable, visualizer, "snapshots", "snapshots",
                              "--out-dir", "figures"], directory, "snapshots")
                 run_command([sys.executable, visualizer, "sismos", "sismos.bin",
                              "--output", "sismos.svg"], directory, "sismos")
-                records[case].append(read_metrics(directory / "metrics.json"))
+                elapsed = perf_counter() - start
+                nodes = (size * config["parameters"]["order"] + 1) ** 3
+                records[case].append(read_metrics(directory / "metrics.json", elapsed, nodes))
         summary = summarize(records, config, output)
         plot_summary(summary, config, output, plt)
         print(f"Résultats, synthèse et figures : {output}")

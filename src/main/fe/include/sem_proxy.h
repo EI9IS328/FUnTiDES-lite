@@ -30,9 +30,20 @@ struct SemProxyMetrics
   double sismogram_write_seconds = 0;
   double snapshot_mb = 0;
   double sismogram_mb = 0;
+  // Mesh costs are already included in the snapshot totals.
+  double mesh_mb = 0;
+  double mesh_write_seconds = 0;
   bool in_situ = false;
   std::string outputs = "both";
+  int node_count = 0;
+  int element_count = 0;
+  int order = 0;
+  double dt_seconds = 0;
   int sample_count = 0;
+  double simulated_time_seconds = 0;
+  int snapshot_interval = 0;
+  int snapshot_count = 0;  // Time steps with a full 3D field written, across all encodings.
+  std::size_t receiver_count = 0;
   std::string extrema_backend;
   std::string execution_space;
   double extrema_prepare_seconds = 0, extrema_compute_seconds = 0;
@@ -159,6 +170,7 @@ class SEMproxy
   bool mesh_saved_ = false;
   int snap_time_interval_;
   std::string snap_folder_;
+  std::vector<float> snapshot_buffer_;
   int quantize_bits_ = 0;
 
   bool rle_ = false;

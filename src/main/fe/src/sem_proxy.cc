@@ -281,7 +281,14 @@ void SEMproxy::run()
   metrics_.in_situ = is_in_situ_;
   metrics_.outputs = process_snapshots_ ? (process_sismograms_ ? "both" : "snapshots")
                                        : "sismograms";
+  metrics_.node_count = m_mesh->getNumberOfNodes();
+  metrics_.element_count = m_mesh->getNumberOfElements();
+  metrics_.order = m_mesh->getOrder();
+  metrics_.dt_seconds = dt_;
   metrics_.sample_count = num_sample_;
+  metrics_.simulated_time_seconds = metrics_.sample_count * metrics_.dt_seconds;
+  metrics_.snapshot_interval = snap_time_interval_;
+  metrics_.receiver_count = receiver_coords_.size();
   metrics_.extrema_backend = extrema_backend_;
   metrics_.quantize_bits = quantize_bits_;
   metrics_.quantized_rle = quantize_bits_ != 0 && rle_;
@@ -292,6 +299,8 @@ void SEMproxy::run()
   if (!extrema_backend_.empty())
     extrema_workspace = std::make_unique<PressureExtremaWorkspace>(
         m_mesh->getNumberOfNodes(), extrema_backend_ == "cpu");
+#else
+  metrics_.execution_space = "Vector";
 #endif
 
   SEMsolverDataAcoustic solverData(i1, i2, myRHSTerm, pnGlobal, rhsElement,
@@ -422,6 +431,7 @@ void SEMproxy::run()
       pnGlobal = solverData.m_pnGlobal;
 #endif
       saveSnapshot(indexTimeSample);
+      ++metrics_.snapshot_count;
       // La préparation de la sortie (copie Vector incluse) est comptabilisée.
       metrics_.snapshot_write_seconds +=
           std::chrono::duration<double>(Clock::now() - startSnapshotTime)
@@ -444,6 +454,8 @@ void SEMproxy::run()
         saveQuantizedSnapshot(indexTimeSample, solverData.m_pnGlobal);
       else
         compressSnapshotRLE(indexTimeSample, solverData.m_pnGlobal);
+      // When raw and RLE files coexist, the raw write already counted this step.
+      if (!is_snapshots_) ++metrics_.snapshot_count;
     }
 
     if (indexTimeSample % 50 == 0)
@@ -809,6 +821,8 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
 
 void SEMproxy::saveMesh()
 {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
   const auto path = std::filesystem::path(snap_folder_) / "mesh.bin";
   std::ofstream output(path, std::ios::binary);
   if (!output)
@@ -826,9 +840,9 @@ void SEMproxy::saveMesh()
   output.close();
   if (!output)
     throw std::runtime_error("Cannot write mesh file: " + path.string());
-  // The first snapshot's timer includes this one-time geometry write.
-  metrics_.snapshot_mb +=
-      static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+  metrics_.mesh_write_seconds = std::chrono::duration<double>(Clock::now() - start).count();
+  metrics_.mesh_mb = static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+  metrics_.snapshot_mb += metrics_.mesh_mb;
 }
 
 void SEMproxy::saveSnapshot(int timestep)
@@ -845,12 +859,23 @@ void SEMproxy::saveSnapshot(int timestep)
   if (!output)
     throw std::runtime_error("Cannot open snapshot file: " + path.string());
 
-  for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
-    {
-      const float pressure = pnGlobal(node, i1);
-      output.write(reinterpret_cast<const char*>(&pressure), sizeof(pressure));
-    }
-  
+  const int nodeCount = m_mesh->getNumberOfNodes();
+  const float* pressures = nullptr;
+#ifdef USE_KOKKOS
+  // A unit node stride makes the current time column directly writable (LayoutLeft).
+  if (pnGlobal.stride_0() == 1)
+    pressures = &pnGlobal(0, i1);
+#endif
+  if (!pressures)
+  {
+    // Pack Vector rows or interleaved time columns in mesh.bin node order.
+    snapshot_buffer_.resize(nodeCount);
+    for (int node = 0; node < nodeCount; ++node)
+      snapshot_buffer_[node] = pnGlobal(node, i1);
+    pressures = snapshot_buffer_.data();
+  }
+  output.write(reinterpret_cast<const char*>(pressures), nodeCount * sizeof(float));
+
   output.close();
   if (!output)
     throw std::runtime_error("Cannot write snapshot file: " + path.string());
