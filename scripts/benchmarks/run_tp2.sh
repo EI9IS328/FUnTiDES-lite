@@ -58,7 +58,10 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 export KOKKOS_NUM_THREADS="$OMP_NUM_THREADS"
 export OMP_THREAD_LIMIT="$OMP_NUM_THREADS"
 export OMP_DYNAMIC=FALSE
-export OMP_PROC_BIND="${OMP_PROC_BIND:-spread}"
+# Importing Matplotlib can pin the Python driver and all its children to one core.
+# Scaling drivers set spread/cores explicitly for each simulation.
+CUDA_OMP_PROC_BIND="${OMP_PROC_BIND:-spread}"
+export OMP_PROC_BIND=false
 export OMP_PLACES="${OMP_PLACES:-cores}"
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
@@ -71,11 +74,19 @@ import os
 import sys
 
 try:
-    import numpy
-    import matplotlib
     root = Path(sys.argv[1])
     sys.path.insert(0, str(root / "scripts/benchmarks"))
     from common import check_storage, cpu_resources, load_config
+    resources = cpu_resources()
+    cpus = resources["affinity_cpus"]
+    cores = resources["physical_cores"]
+    print(f"CPU : {resources['cpu_model'] or 'inconnu'}", flush=True)
+    print(f"CPU logiques accessibles : {len(cpus)} | Cœurs physiques : {cores or 'inconnus'}", flush=True)
+    import numpy
+    import matplotlib
+    if hasattr(os, "sched_getaffinity") and sorted(os.sched_getaffinity(0)) != cpus:
+        raise ValueError("Affinité CPU modifiée pendant les imports Python. "
+                         "Les simulations risquent de partager les mêmes cœurs.")
     folder = root / "scripts/benchmarks"
     config = load_config(folder / "config.json", check_executable=False)
     if Path(config["executable"]) != root / "build/bin/semproxy":
@@ -86,16 +97,17 @@ try:
         peak = max(row["peak_bytes"] for row in estimate_all(folder))
         work = check_storage(config, peak)
         print(f"Pic brut nominal {peak/1e9:.3f} GB dans {work}, contrôle avant chaque essai.", flush=True)
-    resources = cpu_resources()
-    limit = resources["physical_cores"] or len(resources["affinity_cpus"])
+    limit = cores or len(cpus)
     requested = int(os.environ["OMP_NUM_THREADS"])
     if requested <= 0:
         raise ValueError("OMP_NUM_THREADS doit être positif")
     strong = load_config(folder / "strong_scaling_config.json", "strong", check_executable=False)
     weak = load_config(folder / "weak_scaling_config.json", "weak", check_executable=False)
-    requested = max(requested, max(strong["threads"]), max(c["threads"] for c in weak["cases"]))
+    weak_threads = [c["threads"] for c in weak["cases"]]
+    print(f"Threads OpenMP demandés : strong {strong['threads']} | weak {weak_threads}", flush=True)
+    requested = max(requested, max(strong["threads"]), max(weak_threads))
     if requested > limit:
-        raise ValueError(f"{requested} threads demandés, seulement {limit} cœurs disponibles détectés")
+        raise ValueError(f"{requested} threads demandés, capacité CPU détectée : {limit}")
 except (ImportError, OSError, ValueError, KeyError, TypeError) as error:
     sys.exit(f"Prérequis non satisfaits : {error}")
 print("Prérequis Python, configurations et ressources CPU : OK", flush=True)
@@ -105,6 +117,8 @@ build_backend() {
     local backend="$1" expected=OpenMP cuda=OFF
     local -a configure_args=()
     if [[ "$backend" == cuda ]]; then
+        # Both CPU scaling campaigns are done. Restore the original CUDA host policy.
+        export OMP_PROC_BIND="$CUDA_OMP_PROC_BIND"
         cuda=ON
         expected=Cuda
         # Clear the OpenMP cache and let Kokkos select its CUDA compiler launcher.
