@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Plot SEM proxy sismograms, horizontal sections of snapshots and binary slices."""
+"""Plot SEM proxy sismograms, snapshot sections, binary slices and peak pressure maps."""
 
 import argparse
 import json
@@ -146,6 +146,102 @@ def plot_snapshots(paths, requested_z, out_dir, *, binary_slice=False):
     })
 
 
+def compare_peak(directory, interval):
+    """Compare the full 3D peak with raw snapshots from the same run."""
+    report_path = directory / "metrics.json"
+    if not report_path.is_file():
+        report_path = directory.parent / "metrics.json"
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    sim = report["simulation"]
+    count, cadence, nodes = sim["sample_count"], sim["snapshot_interval"], sim["node_count"]
+    if not all(type(n) is int and n > 0 for n in (count, cadence, nodes)):
+        raise ValueError(f"Paramètres de simulation invalides dans {report_path}")
+    if not report.get("peak_pressure") or not sim["snapshot_count"]:
+        raise ValueError("Utiliser --peak-pressure et --is-snapshots dans la même simulation")
+    if interval is None:
+        interval = cadence
+    if interval <= 0 or interval % cadence:
+        raise ValueError(f"--interval doit être un multiple positif du pas de sortie ({cadence})")
+
+    # Use the simulation length to catch a missing final snapshot as well.
+    expected = range(0, count, cadence)
+    if sim["snapshot_count"] != len(expected):
+        raise ValueError(f"Nombre de snapshots incohérent dans {report_path}")
+    files = {path.name for path in directory.glob("snapshot_*.bin") if path.is_file()}
+    for step in expected:
+        name = f"snapshot_{step}.bin"
+        if name not in files:
+            raise ValueError(f"Snapshot manquant dans {directory} : {name}")
+    if len(files) != len(expected):
+        raise ValueError(f"Snapshots supplémentaires dans {directory}, vérifier le dossier de simulation")
+
+    peak = load_snapshot(directory / "peak_pressure.bin", nodes)
+    if np.any(peak < 0):
+        raise ValueError("La carte des amplitudes maximales contient des valeurs négatives")
+    sampled = np.zeros_like(peak)
+    for step in range(0, count, interval):
+        field = load_snapshot(directory / f"snapshot_{step}.bin", nodes)
+        np.abs(field, out=field)
+        np.maximum(sampled, field, out=sampled)
+        del field
+
+    # A subset of the time steps cannot produce a larger maximum at any node.
+    if np.any(sampled > peak) or (interval == 1 and not np.array_equal(sampled, peak)):
+        raise ValueError("Cartes incompatibles, vérifier que les fichiers proviennent de la même simulation")
+    difference = np.subtract(peak, sampled, dtype=np.float64)
+    amplitude = float(peak.max())
+    stats = {
+        "maximum_absolute_error": float(difference.max()),
+        "normalized_rmse": float(np.sqrt(np.mean(np.square(difference))) / amplitude) if amplitude else 0.0,
+        "underestimated_percent": 100 * np.count_nonzero(difference) / nodes,
+    }
+    return peak, sampled, interval, stats
+
+
+def plot_peak(directory, interval, requested_z, out_dir):
+    peak, sampled, interval, stats = compare_peak(directory, interval)
+    coordinates = load_mesh(directory / "mesh.bin")
+    if len(coordinates) != len(peak):
+        raise ValueError("Nombre de nœuds incompatible entre mesh.bin et la carte de pression")
+    selected, rows, columns, x, y, _, _, _, z = plane_grid(coordinates, False, requested_z)
+
+    def section(field):
+        values = np.empty((len(y), len(x)), dtype=field.dtype)
+        values[rows, columns] = field[selected]
+        return values
+
+    reference, estimate = section(peak), section(sampled)
+    missed = reference - estimate
+    limit = float(reference.max()) or 1.0
+    fig, axes = plt.subplots(1, 3, figsize=(14, 4.7), layout="constrained")
+    for ax, values, title in zip(axes[:2], (reference, estimate),
+                                  ("In situ · tous les pas", f"Ad hoc · k = {interval}")):
+        image = ax.pcolormesh(edges(x), edges(y), values, cmap="magma",
+                              vmin=0, vmax=limit, rasterized=True)
+        ax.set_title(title)
+    fig.colorbar(image, ax=axes[:2], label="Amplitude maximale", shrink=.8)
+    axes[2].set_title("Amplitude manquée")
+    if missed.max() > 0:
+        error = axes[2].pcolormesh(edges(x), edges(y), missed, cmap="Blues", vmin=0,
+                                   vmax=float(missed.max()), rasterized=True)
+        fig.colorbar(error, ax=axes[2], label="In situ − ad hoc", shrink=.8)
+    else:
+        axes[2].set(xlim=(x[0], x[-1]), ylim=(y[0], y[-1]))
+        axes[2].text(.5, .5, "Écart nul sur cette coupe", ha="center", va="center",
+                     transform=axes[2].transAxes)
+    for ax in axes:
+        ax.set(xlabel="x (m)", ylabel="y (m)", aspect="equal")
+    fig.suptitle(f"Maximum temporel de |p| · coupe à z = {z:g} m")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output = out_dir / f"peak_pressure_k{interval}.svg"
+    fig.savefig(output)
+    plt.close(fig)
+    print(f"Erreur maximale 3D : {stats['maximum_absolute_error']:.6g}")
+    print(f"RMSE normalisée 3D : {stats['normalized_rmse']:.6g}")
+    print(f"Nœuds sous-estimés : {stats['underestimated_percent']:.6g} %")
+    print(output)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -161,9 +257,19 @@ def main():
     slices = commands.add_parser("slices")
     slices.add_argument("directory", type=Path, help="directory containing slice_mesh.bin and slice_<step>.bin")
     slices.add_argument("--out-dir", type=Path, default=Path("figures"))
+    peak = commands.add_parser("peak", help="compare peak pressure with sampled snapshots")
+    peak.add_argument("directory", type=Path, help="mesh, peak_pressure.bin and raw snapshots from one run")
+    peak.add_argument("--interval", type=int, help="sampling interval in steps (default: saved cadence)")
+    peak.add_argument("--z", type=float, help="nearest available z plane")
+    peak.add_argument("--out-dir", type=Path, default=Path("figures"))
     args = parser.parse_args()
     if args.command == "sismos":
         plot_sismos(args.bin, args.output)
+    elif args.command == "peak":
+        try:
+            plot_peak(args.directory.resolve(), args.interval, args.z, args.out_dir)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            parser.error(str(error))
     else:
         binary_slice = args.command == "slices"
         prefix = "slice_" if binary_slice else "snapshot_"
