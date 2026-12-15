@@ -364,7 +364,8 @@ void SEMproxy::run()
     if (is_slices_ && indexTimeSample % snap_time_interval_ == 0)
     {
       const auto startSliceTime = Clock::now();
-      saveSlice(indexTimeSample);
+      // Vector keeps the latest pressure in the solver's own array.
+      saveSlice(indexTimeSample, solverData.m_pnGlobal);
       metrics_.snapshot_write_seconds +=
           std::chrono::duration<double>(Clock::now() - startSliceTime).count();
     }
@@ -792,7 +793,7 @@ void SEMproxy::saveSnapshot(int timestep)
 }
 
 
-void SEMproxy::saveSlice(int timestep)
+void SEMproxy::saveSlice(int timestep, const arrayReal& pressure)
 {
   if (slice_nodes_.empty())
   {
@@ -819,7 +820,7 @@ void SEMproxy::saveSlice(int timestep)
   for (int node : slice_nodes_)
     nodes.push_back({m_mesh->nodeCoord(node, a0),
                      m_mesh->nodeCoord(node, a1),
-                     pnGlobal(node, i1)});
+                     pressure(node, i1)});
 
   const auto path = std::filesystem::path(snap_folder_) /
     ("slice_" + std::to_string(timestep) + ".ppm");

@@ -113,7 +113,7 @@ class SEMproxy
   float find_cfl_dt(float cfl_factor);
 
   void saveSnapshot(int timestep);
-  void saveSlice(int timestep);
+  void saveSlice(int timestep, const arrayReal& pressure);
 
   /**
    * @brief Compresses the current pressure field with RLE (TP3).
