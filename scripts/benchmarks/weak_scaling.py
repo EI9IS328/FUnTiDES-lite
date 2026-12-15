@@ -12,7 +12,7 @@ from common import (cpu_resources, environment, finish_campaign, finish_trial, l
 from estimate_storage import raw_run_bytes
 from strong_scaling import (
     KINDS, MODES, LIBRARY_THREADS, check_runtime, execute,
-    process_environment, scaling_summary,
+    plot_scaling, process_environment, scaling_summary,
 )
 
 
@@ -35,33 +35,8 @@ def node_count(config, case):
 
 def plot_results(summary, output, config, plt):
     threads = [case["threads"] for case in config["cases"]]
-    ticks = [f"{case['threads']}\n{case['ex']}×{case['ey']}×{case['ez']}" for case in config["cases"]]
     elements = math.prod(config["cases"][0][axis] for axis in AXES)
-    for kind, title in (("snapshots", "Snapshots"), ("sismograms", "Sismogrammes")):
-        fig, axes = plt.subplots(1, 2, figsize=(11, 4.8))
-        for mode, color, style, marker in (("ad-hoc", "#2878b5", "-", "o"),
-                                          ("in-situ", "#e58525", "--", "^")):
-            rows = sorted((r for r in summary if r["metric"] == "workflow_seconds"
-                           and r["data"] == kind and r["mode"] == mode),
-                          key=lambda r: r["threads"])
-            for ax, metric in zip(axes, ("median", "efficiency")):
-                ax.plot([r["threads"] for r in rows], [r[metric] for r in rows],
-                        color=color, linestyle=style, marker=marker, label=mode)
-        axes[1].axhline(100, linestyle=":", color="gray", label="Idéal : 100 %")
-        for ax, label in zip(axes, ("Temps médian du workflow (s)", "Efficacité faible : 100 × T(1)/T(p) (%)")):
-            ax.set(xlabel="Threads CPU / maillage (ex×ey×ez)", ylabel=label)
-            ax.set_xticks(threads)
-            ax.set_xticklabels(ticks)
-            ax.set_ylim(bottom=0)
-            ax.grid(alpha=.25)
-            ax.legend(handlelength=3)
-        cadence = (f"mêmes instants entre approches, k={config['parameters']['snap-time-interval']}"
-                   if kind == "snapshots" else "récepteurs fixes, chaque pas")
-        fig.suptitle(f"{title} — weak scaling Kokkos/OpenMP, {elements} éléments/thread\n"
-                     f"{config['repetitions']} répétitions, médianes ; {cadence}")
-        fig.tight_layout()
-        fig.savefig(output / f"weak_scaling_{kind}.svg")
-        plt.close(fig)
+    plot_scaling(summary, output, config, plt, threads, f"{elements} éléments/thread", weak=True)
 
 
 def run_campaign(config, info, plt):
@@ -90,8 +65,6 @@ def run_campaign(config, info, plt):
                     print(f"{kind} ; {p} threads ; maillage={current['size']} ; essai {repeat}/{repetitions} ; {mode}", flush=True)
                     values, stats, actual_samples = execute(current, kind, mode, p, directory,
                                                            output / "receivers.txt", analyzer)
-                    if values["workflow_seconds"] <= 0:
-                        raise ValueError("Temps du workflow nul")
                     rows = stats[kind]["per_snapshot" if kind == "snapshots" else "per_receiver"]
                     # Mesh sizes change; the temporal sampling and receivers must not.
                     signature = actual_samples, tuple(row["timestep_index" if kind == "snapshots" else "receiver_index"] for row in rows)
