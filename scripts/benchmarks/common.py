@@ -1,4 +1,4 @@
-"""Shared protocol for TP1/TP2. Estimation works before compilation."""
+"""Shared protocol for TP1/TP2/TP3. Estimation works before compilation."""
 import csv
 import getpass
 import json
@@ -244,11 +244,19 @@ def check_storage(config, raw_bytes):
 def start_campaign(name, config, peak_bytes, info=None):
     """Keep earlier campaigns intact, including those already tracked by Git."""
     root = check_storage(config, peak_bytes)
-    output = RESULTS_DIR / name
-    index = 1
-    while output.exists() or output.is_symlink():
-        index += 1
-        output = RESULTS_DIR / f"{name}-{index}"
+    # The suite selects the same unique basename for reports and figures.
+    # Never silently change that name: the CFL study needs this exact TP1 run.
+    campaign = os.environ.get("FUNTIDES_CAMPAIGN")
+    if campaign is not None:
+        if not campaign or campaign in (".", "..") or Path(campaign).name != campaign:
+            raise ValueError("Nom de campagne invalide")
+        output = RESULTS_DIR / campaign
+    else:
+        output = RESULTS_DIR / name
+        index = 1
+        while output.exists() or output.is_symlink():
+            index += 1
+            output = RESULTS_DIR / f"{name}-{index}"
     output.mkdir(parents=True)
     (output / "figures").mkdir()
     work = Path(tempfile.mkdtemp(prefix=output.name + "-", dir=root))

@@ -8,7 +8,7 @@ fail() {
     exit 1
 }
 
-[[ $# -eq 0 ]] || fail "Ce script s'utilise sans argument : bash scripts/benchmarks/run_tp2.sh"
+[[ $# -eq 0 ]] || fail "Ce script s'utilise sans argument : bash $0"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PROJECT_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
@@ -56,7 +56,9 @@ export OMP_PLACES="${OMP_PLACES:-cores}"
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
-python3 -B - "$PROJECT_ROOT" <<'PY'
+standalone=true
+[[ ${BASH_SOURCE[0]} == "$0" ]] || standalone=false
+python3 -B - "$PROJECT_ROOT" "$standalone" <<'PY'
 from pathlib import Path
 import os
 import sys
@@ -67,14 +69,16 @@ try:
     root = Path(sys.argv[1])
     sys.path.insert(0, str(root / "scripts/benchmarks"))
     from common import check_storage, cpu_resources, load_config
-    from estimate_tp2_storage import estimate_all
     folder = root / "scripts/benchmarks"
     config = load_config(folder / "config.json", check_executable=False)
     if Path(config["executable"]) != root / "build/bin/semproxy":
         raise ValueError("config.json doit utiliser ../../build/bin/semproxy")
-    peak = max(row["peak_bytes"] for row in estimate_all(folder))
-    work = check_storage(config, peak)
-    print(f"Pic brut nominal {peak/1e9:.3f} GB dans {work}, contrôle avant chaque essai.", flush=True)
+    load_config(folder / "compare_config.json", "compare", check_executable=False)
+    if sys.argv[2] == "true":
+        from estimate_tp2_storage import estimate_all
+        peak = max(row["peak_bytes"] for row in estimate_all(folder))
+        work = check_storage(config, peak)
+        print(f"Pic brut nominal {peak/1e9:.3f} GB dans {work}, contrôle avant chaque essai.", flush=True)
     resources = cpu_resources()
     limit = resources["physical_cores"] or len(resources["affinity_cpus"])
     requested = int(os.environ["OMP_NUM_THREADS"])
@@ -113,6 +117,11 @@ build_backend() {
     [[ $'\n'"$help_text"$'\n' == *$'\n'"Kokkos execution space: $expected"$'\n'* ]] || \
         fail "Le backend compilé ne correspond pas à $expected."
 }
+
+# run_all.sh sources the setup and build functions, then chooses its own sequence.
+if [[ $standalone == false ]]; then
+    return 0
+fi
 
 # Each foreground command checks its reports and releases its own workspace.
 # With errexit an incomplete campaign stops the sequence before the next one.
