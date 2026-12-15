@@ -1,0 +1,284 @@
+"""TP2 step 5. Run after TP1 with the same build and machine.
+
+python3 scripts/benchmarks/scalability_model.py benchmarks/results/tp1-ad-hoc
+
+TP1 includes receivers. The complementary runs isolate snapshots. Compare growth
+within each series, not absolute times across the two workloads. Power laws are
+guides anchored at L. Extrapolation assumes the L processing and output rates
+remain constant, without modelling distributed communication or memory limits.
+"""
+
+import argparse
+import csv
+from ctypes import c_float
+import json
+import math
+from pathlib import Path
+from statistics import median
+
+from common import (CASES, check_storage, environment, finish_campaign, finish_trial,
+                    get_sizes, load_config, run_command, start_campaign, summarize, write_csv)
+from compare import command
+from estimate_storage import sample_count, snapshot_storage_bytes
+
+
+DT_FACTOR = 0.1  # seconds, dt = DT_FACTOR / N
+TARGET_NODES = 19_000_000_000
+BLUE, ORANGE, TEAL = "#185DA6", "#BC500B", "#00796E"
+POLICIES = ("fixed_steps", "fixed_time")
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def tp1_reference(folder, config, info):
+    """Use only the three reference meshes, from one explicitly selected TP1 run."""
+    original = read_json(folder / "config.json")
+    machine = read_json(folder / "environment.json")
+    for key in ("parameters", "sizes", "repetitions"):
+        if original[key] != config[key]:
+            raise ValueError(f"Configuration TP1 différente pour {key}")
+    for key in ("machine", "execution_space", "gpu", "CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS", "build"):
+        if machine.get(key) != info.get(key):
+            raise ValueError(f"Environnement TP1 différent pour {key}")
+    with (folder / "runs.csv").open(newline="", encoding="utf-8") as source:
+        rows = list(csv.DictReader(source))
+    results = {}
+    for case, n in get_sizes(config, CASES):
+        trials = [r for r in rows if r["size"] == case and int(r["elements"]) == n]
+        if sorted(int(r["repeat"]) for r in trials) != list(range(1, config["repetitions"] + 1)):
+            raise ValueError(f"Répétitions TP1 incomplètes pour {case}")
+        times = [float(r["compute_seconds"]) for r in trials]
+        if not all(math.isfinite(t) and t > 0 for t in times):
+            raise ValueError(f"Temps TP1 invalide pour {case}")
+        results[n] = median(times)
+    return results
+
+
+def plan(config):
+    params = config["parameters"]
+    if params["order"] != 2:
+        raise ValueError("Le modèle CFL est établi pour le SEM d'ordre 2")
+    k = params["snap-time-interval"]
+    period = k * params["dt"]
+    for case, n in get_sizes(config, CASES):
+        dt = DT_FACTOR / n
+        # Same spacing, wave speed and safety factor as the Cartesian solver.
+        spacing = min(params[key] for key in ("lx", "ly", "lz")) / (2 * n)
+        limit = 0.5 * spacing / (1.73 * 1500)
+        if dt > limit or params["dt"] > limit:
+            raise ValueError(f"{case} : pas de temps supérieur au critère CFL du solveur")
+        physical_k = round(period / dt)
+        if physical_k < 1 or not math.isclose(physical_k * dt, period):
+            raise ValueError(f"{case} : impossible de conserver {period:g} s avec un intervalle entier")
+        steps = sample_count({**params, "dt": dt})
+        if not steps:
+            raise ValueError(f"{case} : durée inférieure au pas de temps")
+        nodes = (2 * n + 1) ** 3
+        for policy, interval in zip(POLICIES, (k, physical_k)):
+            count = len(range(0, steps, interval))
+            yield dict(case=case, elements=n, nodes=nodes, policy=policy,
+                       dt_seconds=dt, cfl_limit_seconds=limit, sample_count=steps,
+                       snapshot_interval=interval, snapshot_count=count,
+                       predicted_bytes=snapshot_storage_bytes(nodes, count))
+
+
+def measure(config, spec, directory):
+    check_storage(config, spec["predicted_bytes"])
+    directory.mkdir()
+    params = {**config["parameters"], "dt": spec["dt_seconds"]}
+    args = command({**config, "parameters": params}, spec["elements"], "snapshots",
+                   "ad-hoc", spec["snapshot_interval"], None)
+    run_command(args, directory, "simulation")
+    sim = read_json(directory / "metrics.json")["simulation"]
+    expected = {"outputs": "snapshots", "receiver_count": 0, "node_count": spec["nodes"],
+                "dt_seconds": c_float(spec["dt_seconds"]).value,
+                **{k: spec[k] for k in ("sample_count", "snapshot_interval", "snapshot_count")}}
+    for key, value in expected.items():
+        if sim[key] != value:
+            raise ValueError(f"{directory} : {key} = {sim[key]}, attendu {value}")
+    folder = directory / "snapshots"
+    # Check every file before cleanup, outside the C++ timers.
+    steps = range(0, sim["sample_count"], sim["snapshot_interval"])
+    sizes = [(folder / f"snapshot_{i}.bin").stat().st_size for i in steps]
+    mesh = (folder / "mesh.bin").stat().st_size
+    total = mesh + sum(sizes)
+    if (len(list(folder.glob("snapshot_*.bin"))) != len(steps) or
+            set(sizes) != {4 * spec["nodes"]} or total != spec["predicted_bytes"]
+            or round(sim["snapshot_mb"] * 1e6) != total or round(sim["mesh_mb"] * 1e6) != mesh):
+        raise ValueError(f"Volume incohérent dans {directory}")
+    times = {key: sim[key] for key in ("compute_seconds", "snapshot_write_seconds",
+                                       "mesh_write_seconds", "total_seconds")}
+    times["pressure_write_seconds"] = times["snapshot_write_seconds"] - times["mesh_write_seconds"]
+    if not all(math.isfinite(t) and t > 0 for t in times.values()):
+        raise ValueError(f"Chronométrage invalide dans {directory}")
+    return {**spec, **times, "dt_seconds": sim["dt_seconds"],
+            "simulated_time_seconds": sim["simulated_time_seconds"],
+            "output_interval_seconds": sim["snapshot_interval"] * sim["dt_seconds"],
+            "snapshot_bytes": sizes[0], "mesh_bytes": mesh, "total_bytes": total}
+
+
+def summarize_runs(records):
+    groups = {}
+    for row in records:
+        groups.setdefault((row["elements"], row["policy"]), []).append(row)
+    summary = []
+    for trials in groups.values():
+        for metric in ("compute_seconds", "snapshot_write_seconds", "mesh_write_seconds", "pressure_write_seconds",
+                       "total_seconds", "snapshot_bytes", "total_bytes"):
+            summary.append({**{key: trials[0][key] for key in ("case", "elements", "policy")},
+                            "metric": metric, "unit": "s" if metric.endswith("seconds") else "bytes",
+                            **summarize(r[metric] for r in trials)})
+    return summary
+
+
+def extrapolate(config, large, times):
+    """Equivalent cubic mesh. An ideal physical clock can fall between two steps."""
+    n = (TARGET_NODES ** (1 / 3) - 1) / 2
+    params = config["parameters"]
+    dt = DT_FACTOR / n
+    steps = int(params["timemax"] / dt)
+    k = params["snap-time-interval"]
+    period = k * params["dt"]
+    for policy in POLICIES:
+        ref = large[policy]
+        count = len(range(0, steps, k)) if policy == "fixed_steps" else math.ceil(params["timemax"] / period)
+        total = snapshot_storage_bytes(TARGET_NODES, count)
+        # Separate the one-off XYZ write from the pressure stream.
+        compute = times[ref["elements"], policy, "compute_seconds"]
+        write = times[ref["elements"], policy, "pressure_write_seconds"]
+        mesh = times[ref["elements"], policy, "mesh_write_seconds"]
+        rate = ref["nodes"] * ref["sample_count"] / compute
+        mesh_rate = ref["mesh_bytes"] / mesh
+        field_rate = (ref["total_bytes"] - ref["mesh_bytes"]) / write
+        yield dict(policy=policy, nodes=TARGET_NODES, equivalent_n=n, dt_seconds=dt,
+                   sample_count=steps, output_interval_seconds=k * dt if policy == "fixed_steps" else period,
+                   snapshot_count=count, snapshot_bytes=4 * TARGET_NODES, mesh_bytes=12 * TARGET_NODES,
+                   total_bytes=total, L_node_steps_per_second=rate, L_mesh_bytes_per_second=mesh_rate,
+                   L_pressure_bytes_per_second=field_rate, estimated_compute_seconds=TARGET_NODES * steps / rate,
+                   estimated_write_seconds=12 * TARGET_NODES / mesh_rate + 4 * TARGET_NODES * count / field_rate)
+
+
+def plot(config, results, times, baseline, figures, plt):
+    import matplotlib.ticker as ticker
+
+    ns = sorted(baseline)
+    params = config["parameters"]
+    k = params["snap-time-interval"]
+    period_ms = 1000 * k * params["dt"]
+    series = {policy: [results[n, policy] for n in ns] for policy in POLICIES}
+
+    def panel(title, ylabel):
+        fig, ax = plt.subplots(figsize=(7.4, 4.6), layout="constrained")
+        fig.suptitle(title, fontsize=15, weight="bold")
+        ax.set(xlabel="Éléments par direction (N)", ylabel=ylabel)
+        ax.set(xscale="log", yscale="log")
+        ax.yaxis.set_major_formatter(ticker.FuncFormatter(lambda x, _: f"{x:g}".replace(".", ",")))
+        ax.set_xticks(ns, labels=[str(n) for n in ns])
+        ax.xaxis.set_minor_locator(ticker.NullLocator())
+        ax.grid(axis="y", color="#DAE1EA", linewidth=.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.margins(x=.08, y=.12)
+        return fig, ax
+
+    def save(fig, ax, name):
+        ax.legend(frameon=False, loc="lower center", bbox_to_anchor=(.5, 1),
+                  fontsize=10, ncol=4, columnspacing=1.4, handletextpad=.5)
+        fig.savefig(figures / name)
+        plt.close(fig)
+
+    fig, ax = panel("Temps de calcul", "Médiane (s)")
+    for values, color, marker, label, power in (
+        ([baseline[n] for n in ns], TEAL, "D", "Δt fixe · TP1", 3),
+        ([times[n, "fixed_steps", "compute_seconds"] for n in ns], BLUE, "o", "Δt ∝ 1/N · TP2", 4),
+    ):
+        ax.scatter(ns, values, s=60, color=color, marker=marker, label=label, zorder=3)
+        ax.plot(ns, [values[-1] * (n / ns[-1]) ** power for n in ns],
+                "--", color=color, label="Modèle N³" if power == 3 else "Modèle N⁴")
+    save(fig, ax, "computational_scaling.svg")
+
+    fig, ax = panel("Volume écrit avec le maillage", "Volume (Mo)")
+    for policy, color, marker, label in (
+        ("fixed_steps", BLUE, "o", f"Tous les {k} pas"),
+        ("fixed_time", ORANGE, "s", f"Toutes les {period_ms:g} ms"),
+    ):
+        rows = series[policy]
+        ax.plot(ns, [r["predicted_bytes"] / 1e6 for r in rows], "--", color=color)
+        ax.scatter(ns, [r["total_bytes"] / 1e6 for r in rows], s=55, marker=marker,
+                   color=color, label=label, zorder=3)
+    ax.plot([], [], "--", color="#616D81", label="Modèle")
+    save(fig, ax, "output_frequency.svg")
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+    rows = series["fixed_steps"]
+    grid = [ns[0] + i * (ns[-1] - ns[0]) / 100 for i in range(101)]
+    axes[0].plot(grid, [1000 * DT_FACTOR / n for n in grid], color=BLUE, linewidth=2)
+    axes[0].scatter(ns, [1000 * r["dt_seconds"] for r in rows], color=BLUE, label="Δt utilisé")
+    axes[0].plot(grid, [1000 * rows[0]["cfl_limit_seconds"] * ns[0] / n for n in grid],
+                 "--", color="#616D81", label="Limite CFL du code")
+    axes[0].legend(frameon=False, fontsize=10)
+    axes[1].plot(ns, [r["sample_count"] for r in rows], "o-", color=BLUE, linewidth=2)
+    for ax, label in zip(axes, ("Pas de temps (ms)", "Nombre de pas")):
+        ax.set(xlabel="Éléments par direction (N)", ylabel=label)
+        ax.set_xticks(ns)
+        ax.grid(axis="y", color="#DAE1EA", linewidth=.8)
+        ax.spines[["top", "right"]].set_visible(False)
+        ax.margins(x=.08, y=.12)
+        ax.set_ylim(bottom=0)
+    fig.suptitle("Pas de temps et raffinement du maillage", fontsize=15, weight="bold")
+    fig.savefig(figures / "cfl_scaling.svg")
+    plt.close(fig)
+
+
+def run(config, tp1, plt):
+    trials = list(plan(config))
+    repeats = config["repetitions"]
+    info = environment(config, Path(config["storage"]["directory"]))
+    baseline = tp1_reference(tp1, config, info)
+    info.update(tp1_directory=str(tp1), tp1_compute_median_seconds=baseline,
+                timing="Chronomètres C++ de metrics.json, hors validation et figures.",
+                cache_policy="Écritures jusqu'à close() sans fsync. Aucune relecture des pressions.",
+                dt_factor=DT_FACTOR, reference_size="L", target_nodes=TARGET_NODES,
+                extrapolation="Débits du cas L supposés constants, hors communications et limites mémoire.")
+    peak = max(t["predicted_bytes"] for t in trials)
+    print(f"{len(trials)*repeats} simulations, pic brut prévu {peak / 1e9:.3f} Go.", flush=True)
+    output, work = start_campaign("scalability-model", {**config, "scalability_trials": trials}, peak, info)
+    records = []
+    for index in range(0, len(trials), 2):
+        pair = trials[index:index+2]
+        for repeat in range(1, repeats + 1):
+            for spec in (pair if repeat % 2 else reversed(pair)):
+                label = f"{spec['case']}-n{spec['elements']}-{spec['policy']}-run{repeat:02d}"
+                print(label, flush=True)
+                directory = work / label
+                row = measure(config, spec, directory)
+                records.append({**row, "repeat": repeat})
+                write_csv(output / "runs.csv", records)
+                finish_trial(directory, output)
+    summary = summarize_runs(records)
+    write_csv(output / "summary.csv", summary)
+    times = {(r["elements"], r["policy"], r["metric"]): r["median"] for r in summary}
+    results = {(r["elements"], r["policy"]): r for r in records}
+    large = {p: results[config["sizes"]["L"], p] for p in POLICIES}
+    write_csv(output / "extrapolation.csv", list(extrapolate(config, large, times)))
+    plot(config, results, times, baseline, output / "figures", plt)
+    finish_campaign(output, work, len(trials) * repeats)
+    print(f"Résultats dans {output}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tp1", type=Path, help="Dossier de la campagne TP1 sur la même machine")
+    args = parser.parse_args()
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        run(load_config(Path(__file__).with_name("config.json")), args.tp1.resolve(), plt)
+    except (OSError, ValueError, TypeError, KeyError, ImportError, RuntimeError) as error:
+        parser.exit(1, f"Erreur : {error}\n")
+
+
+if __name__ == "__main__":
+    main()
