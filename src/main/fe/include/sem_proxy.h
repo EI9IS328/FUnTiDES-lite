@@ -15,13 +15,14 @@
 #include <utils.h>
 #include <vector>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <variant>
 
 #include "sem_proxy_options.h"
 
-// Temps en secondes ; volumes en MB (1 MB = 1 000 000 octets).
+// Temps en secondes, volumes en MB (1 MB = 1 000 000 octets) ou en octets.
 struct SemProxyMetrics
 {
   double total_seconds = 0;
@@ -30,7 +31,7 @@ struct SemProxyMetrics
   double sismogram_write_seconds = 0;
   double snapshot_mb = 0;
   double sismogram_mb = 0;
-  // Mesh costs are already included in the snapshot totals.
+  // The first output requiring the full mesh includes its cost.
   double mesh_mb = 0;
   double mesh_write_seconds = 0;
   bool in_situ = false;
@@ -43,6 +44,9 @@ struct SemProxyMetrics
   double simulated_time_seconds = 0;
   int snapshot_interval = 0;
   int snapshot_count = 0;  // Time steps with a full 3D field written, across all encodings.
+  bool peak_pressure = false;
+  double peak_update_seconds = 0, peak_host_copy_seconds = 0, peak_write_seconds = 0;
+  std::uintmax_t peak_field_bytes = 0, peak_mesh_bytes = 0, peak_host_buffer_bytes = 0;
   // Binary slices have their own totals, including the one-time slice mesh.
   std::string slice_plane;
   float slice_position = 0;
@@ -149,7 +153,8 @@ class SEMproxy
   /// @brief Compresses each receiver signal with RLE (ad-hoc mode only).
   void compressSismogramsRLE();
  private:
-  void saveMesh();
+  std::uintmax_t saveMesh();
+  void savePeakPressure(const float* values, std::size_t node_count);
   void selectSliceNodes();
   void saveBinarySlice(int timestep, const arrayReal& pressure);
   void saveQuantizedSnapshot(int timestep, const arrayReal& pressure);
@@ -177,6 +182,7 @@ class SEMproxy
   
   // snapshots
   bool is_snapshots_;
+  bool peak_pressure_ = false;
   bool mesh_saved_ = false;
   int snap_time_interval_;
   std::string snap_folder_;

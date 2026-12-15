@@ -94,6 +94,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   rle_adaptive_ = opt.rle_adaptive;
   is_snapshots_ = opt.is_snapshots_ && !is_in_situ_ && process_snapshots_ &&
                   quantize_bits_ == 0;
+  peak_pressure_ = opt.peak_pressure;
   snap_time_interval_ = opt.snap_time_interval_;
   snap_folder_ = opt.snap_folder_;
 
@@ -101,7 +102,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   slice_bin_ = opt.slice_bin_;
   slice_plane_ = opt.slice_plane_;
   slice_position_ = opt.slice_position_;
-  if (is_slices_ || slice_bin_ || is_snapshots_ || quantize_bits_ != 0)
+  if (is_slices_ || slice_bin_ || is_snapshots_ || peak_pressure_ || quantize_bits_ != 0)
     std::filesystem::create_directories(snap_folder_);
   
   rle_ = opt.rle;
@@ -247,10 +248,13 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     dt_ = opt.dt;
   }
   timemax_ = opt.timemax;
-  if (is_in_situ_ && (!std::isfinite(dt_) || dt_ <= 0 ||
-                     !std::isfinite(timemax_) || timemax_ < dt_))
-    throw std::runtime_error("In-situ statistics require a finite positive dt and timemax >= dt");
-  num_sample_ = timemax_ / dt_;
+  if ((is_in_situ_ || peak_pressure_) && (!std::isfinite(dt_) || dt_ <= 0 ||
+                                         !std::isfinite(timemax_) || timemax_ < dt_))
+    throw std::runtime_error("In-situ processing requires a finite positive dt and timemax >= dt");
+  const float step_count = timemax_ / dt_;
+  if (peak_pressure_ && static_cast<double>(step_count) > std::numeric_limits<int>::max())
+    throw std::runtime_error("Too many time steps for the peak pressure map");
+  num_sample_ = step_count;
 
   m_solver = SolverFactory::createSolver(methodType, implemType, meshType,
                                          modelLocation, physicType, order);
@@ -301,6 +305,7 @@ void SEMproxy::run()
         << "timestep,bits,encoding,values,runs,file_bytes,ratio,"
            "quantize_s,rle_s,write_s\n";
   metrics_.rle = rle_;
+  metrics_.peak_pressure = peak_pressure_;
 #ifdef USE_KOKKOS
   metrics_.execution_space = Kokkos::DefaultExecutionSpace::name();
   std::unique_ptr<PressureExtremaWorkspace> extrema_workspace;
@@ -310,6 +315,17 @@ void SEMproxy::run()
 #else
   metrics_.execution_space = "Vector";
 #endif
+
+#if defined(USE_KOKKOS) && defined(ENABLE_CUDA)
+  // Keep the map on the GPU until the single final transfer to the host.
+  using PeakField = Kokkos::View<float*, Kokkos::CudaSpace>;
+#else
+  using PeakField = vectorReal;
+#endif
+  const int node_count = metrics_.node_count;
+  // Both storage types initialize the running maximum to zero.
+  PeakField peak = peak_pressure_ ? allocateVector<PeakField>(node_count, "peak_pressure")
+                                 : PeakField{};
 
   SEMsolverDataAcoustic solverData(i1, i2, myRHSTerm, pnGlobal, rhsElement,
                                    rhsWeights);
@@ -358,6 +374,31 @@ void SEMproxy::run()
     metrics_.compute_seconds +=
         std::chrono::duration<double>(Clock::now() - startComputeTime).count();
     
+    if (peak_pressure_)
+    {
+      const auto start = Clock::now();
+      // Visit every time step before swapping buffers, independently of snapshot output.
+      const auto& pressure = solverData.m_pnGlobal;
+      const int current = i1;
+#ifdef USE_KOKKOS
+      Kokkos::parallel_for("PeakPressure", Kokkos::RangePolicy<>(0, node_count),
+                           KOKKOS_LAMBDA(const int node) {
+        const float amplitude = Kokkos::abs(pressure(node, current));
+        if (amplitude > peak(node) || Kokkos::isnan(amplitude))
+          peak(node) = amplitude;
+      });
+      Kokkos::fence();
+#else
+      for (int node = 0; node < node_count; ++node)
+      {
+        const float amplitude = std::abs(pressure(node, current));
+        if (amplitude > peak(node) || std::isnan(amplitude))
+          peak(node) = amplitude;
+      }
+#endif
+      metrics_.peak_update_seconds += std::chrono::duration<double>(Clock::now() - start).count();
+    }
+
     if (is_in_situ_ && process_snapshots_ && indexTimeSample % snap_time_interval_ == 0)
     {
       const auto startAnalysisTime = Clock::now();
@@ -540,6 +581,21 @@ void SEMproxy::run()
         std::chrono::duration<double>(Clock::now() - startComputeTime).count();
   }
 
+
+  if (peak_pressure_)
+  {
+#if defined(USE_KOKKOS) && defined(ENABLE_CUDA)
+    // The host buffer is needed only for writing. Time the copy separately.
+    auto host_peak = Kokkos::create_mirror(Kokkos::WithoutInitializing, Kokkos::HostSpace{}, peak);
+    metrics_.peak_host_buffer_bytes = host_peak.size() * sizeof(float);
+    const auto start = Clock::now();
+    Kokkos::deep_copy(host_peak, peak);
+    metrics_.peak_host_copy_seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    savePeakPressure(host_peak.data(), node_count);
+#else
+    savePeakPressure(peak.data(), node_count);
+#endif
+  }
 
   if (!is_in_situ_ && process_sismograms_)
   {
@@ -830,7 +886,7 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
   return dt;
 }
 
-void SEMproxy::saveMesh()
+std::uintmax_t SEMproxy::saveMesh()
 {
   using Clock = std::chrono::steady_clock;
   const auto start = Clock::now();
@@ -852,17 +908,35 @@ void SEMproxy::saveMesh()
   if (!output)
     throw std::runtime_error("Cannot write mesh file: " + path.string());
   metrics_.mesh_write_seconds = std::chrono::duration<double>(Clock::now() - start).count();
-  metrics_.mesh_mb = static_cast<double>(std::filesystem::file_size(path)) / 1e6;
-  metrics_.snapshot_mb += metrics_.mesh_mb;
+  const auto bytes = std::filesystem::file_size(path);
+  metrics_.mesh_mb = static_cast<double>(bytes) / 1e6;
+  mesh_saved_ = true;
+  return bytes;
+}
+
+void SEMproxy::savePeakPressure(const float* values, std::size_t node_count)
+{
+  using Clock = std::chrono::steady_clock;
+  for (std::size_t node = 0; node < node_count; ++node)
+    if (!std::isfinite(values[node]))
+      throw std::runtime_error("Nonfinite value in peak pressure map");
+
+  const auto start = Clock::now();
+  // Snapshots may have already written and accounted for this same mesh.
+  if (!mesh_saved_) metrics_.peak_mesh_bytes = saveMesh();
+  const auto path = std::filesystem::path(snap_folder_) / "peak_pressure.bin";
+  std::ofstream output(path, std::ios::binary);
+  if (!output) throw std::runtime_error("Cannot open " + path.string());
+  output.write(reinterpret_cast<const char*>(values), node_count * sizeof(float));
+  output.close();
+  if (!output) throw std::runtime_error("Cannot write " + path.string());
+  metrics_.peak_field_bytes = std::filesystem::file_size(path);
+  metrics_.peak_write_seconds = std::chrono::duration<double>(Clock::now() - start).count();
 }
 
 void SEMproxy::saveSnapshot(int timestep)
 {
-  if (!mesh_saved_)
-  {
-    saveMesh();
-    mesh_saved_ = true;
-  }
+  if (!mesh_saved_) metrics_.snapshot_mb += static_cast<double>(saveMesh()) / 1e6;
 
   const auto path = std::filesystem::path(snap_folder_) /
     ("snapshot_" + std::to_string(timestep) + ".bin");
@@ -1026,11 +1100,7 @@ void SEMproxy::writeQuantizedSnapshot(int timestep, const arrayReal& pressure)
   if (useRle) ++metrics_.rle_used_count;
 
   start = Clock::now();
-  if (!mesh_saved_)
-  {
-    saveMesh();
-    mesh_saved_ = true;
-  }
+  if (!mesh_saved_) metrics_.snapshot_mb += static_cast<double>(saveMesh()) / 1e6;
   const auto path = std::filesystem::path(snap_folder_) /
                     ("snapshot_" + std::to_string(timestep) + ".qbin");
   std::ofstream output(path, std::ios::binary);

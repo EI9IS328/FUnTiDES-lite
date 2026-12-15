@@ -32,6 +32,7 @@ class SemProxyOptions
   bool isElastic = false;
   // snapshots
   bool is_snapshots_ = false;
+  bool peak_pressure = false;
   int snap_time_interval_ = 50;
   std::string snap_folder_ = ".";
   bool is_slices_ = false;
@@ -75,13 +76,16 @@ class SemProxyOptions
       throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
     if (slice_bin_ && outputs == "sismograms")
       throw std::runtime_error("slice-bin requires snapshot output");
+    if (peak_pressure && outputs == "sismograms")
+      throw std::runtime_error("peak-pressure requires snapshot output");
     const bool slices = is_slices_ || slice_bin_;
     if (slices && slice_plane_ != "xy" && slice_plane_ != "xz" && slice_plane_ != "yz")
       throw std::runtime_error("slice-plane must be xy, xz or yz");
     if ((is_snapshots_ || slices || mode == "in-situ" || rle || quantize_bits != 0) &&
         snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
-    if (((mode == "ad-hoc" && is_snapshots_) || slices || quantize_bits != 0) && snap_folder_.empty())
+    if (((mode == "ad-hoc" && is_snapshots_) || slices || peak_pressure || quantize_bits != 0)
+        && snap_folder_.empty())
       throw std::runtime_error("snapshot folder must not be empty");
   }
 
@@ -131,9 +135,11 @@ class SemProxyOptions
         "is-elastic", "Elastic simulation", cxxopts::value<bool>(o.isElastic))(
         "is-snapshots", "Save pressure snapshots in ad-hoc mode",
         cxxopts::value<bool>(o.is_snapshots_))(
+        "peak-pressure", "Save the maximum absolute pressure at each node over all time steps",
+        cxxopts::value<bool>(o.peak_pressure))(
         "snap-time-interval", "Steps between snapshot writes (ad-hoc) or field analyses (in-situ)",
         cxxopts::value<int>(o.snap_time_interval_))(
-        "snap-folder", "Directory for snapshot files",
+        "snap-folder", "Directory for snapshots, slices and the peak pressure map",
         cxxopts::value<std::string>(o.snap_folder_))(        
         "is-slices", "Save 2D pressure slices as PPM images",
         cxxopts::value<bool>(o.is_slices_))(
