@@ -100,6 +100,14 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << metrics.rle_sismogram_write_seconds
            << ", \"sismogram_raw_mb\": " << metrics.rle_sismogram_raw_mb
            << ", \"sismogram_mb\": " << metrics.rle_sismogram_mb << "}";
+  if (metrics.slice_count)
+    output << ",\n  \"binary_slices\": {\"plane\": \"" << metrics.slice_plane
+           << "\", \"position\": " << metrics.slice_position
+           << ", \"node_count\": " << metrics.slice_node_count
+           << ", \"slice_count\": " << metrics.slice_count
+           << ", \"extraction_seconds\": " << metrics.slice_extraction_seconds
+           << ", \"write_seconds\": " << metrics.slice_write_seconds
+           << ", \"size_mb\": " << metrics.slice_mb << "}";
   if (metrics.quantize_bits != 0)
     output << ",\n  \"quantization\": {\"bits\": " << metrics.quantize_bits
            << ", \"rle\": " << (metrics.quantized_rle ? "true" : "false")

@@ -98,9 +98,10 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   snap_folder_ = opt.snap_folder_;
 
   is_slices_ = opt.is_slices_;
+  slice_bin_ = opt.slice_bin_;
   slice_plane_ = opt.slice_plane_;
   slice_position_ = opt.slice_position_;
-  if (is_slices_ || is_snapshots_ || quantize_bits_ != 0)
+  if (is_slices_ || slice_bin_ || is_snapshots_ || quantize_bits_ != 0)
     std::filesystem::create_directories(snap_folder_);
   
   rle_ = opt.rle;
@@ -279,6 +280,7 @@ void SEMproxy::run()
   using Clock = std::chrono::steady_clock;
   metrics_ = {};
   mesh_saved_ = false;
+  slice_nodes_.clear();
   metrics_.in_situ = is_in_situ_;
   metrics_.outputs = process_snapshots_ ? (process_sismograms_ ? "both" : "snapshots")
                                        : "sismograms";
@@ -443,6 +445,9 @@ void SEMproxy::run()
           std::chrono::duration<double>(Clock::now() - startSnapshotTime)
               .count();
     }
+
+    if (slice_bin_ && indexTimeSample % snap_time_interval_ == 0)
+      saveBinarySlice(indexTimeSample, solverData.m_pnGlobal);
 
     if (is_slices_ && indexTimeSample % snap_time_interval_ == 0)
     {
@@ -891,24 +896,68 @@ void SEMproxy::saveSnapshot(int timestep)
 }
 
 
+void SEMproxy::selectSliceNodes()
+{
+  // Both outputs use the closest existing GLL plane, without interpolation.
+  const int normal = slice_plane_ == "xy" ? 2 : (slice_plane_ == "xz" ? 1 : 0);
+  const float wanted = slice_position_ >= 0 ? slice_position_
+                                            : m_mesh->domainSize(normal) / 2;
+  float position = m_mesh->nodeCoord(0, normal);
+  for (int node = 1; node < m_mesh->getNumberOfNodes(); ++node)
+  {
+    const float c = m_mesh->nodeCoord(node, normal);
+    if (std::abs(c - wanted) < std::abs(position - wanted)) position = c;
+  }
+  const float tol = 1e-3f * m_mesh->getMinSpacing();
+  for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
+    if (std::abs(m_mesh->nodeCoord(node, normal) - position) <= tol)
+      slice_nodes_.push_back(node);
+  if (slice_nodes_.empty())
+    throw std::runtime_error("No nodes found on the selected slice");
+  metrics_.slice_position = position;
+}
+
+void SEMproxy::saveBinarySlice(int timestep, const arrayReal& pressure)
+{
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  const bool first = metrics_.slice_count == 0;
+  std::vector<float> coordinates;
+  if (first)
+  {
+    if (slice_nodes_.empty()) selectSliceNodes();
+    metrics_.slice_plane = slice_plane_;
+    metrics_.slice_node_count = slice_nodes_.size();
+    slice_pressures_.resize(slice_nodes_.size());
+    // Same XYZ layout as mesh.bin, in the order used for each pressure array.
+    coordinates.reserve(3 * slice_nodes_.size());
+    for (int node : slice_nodes_)
+      for (int axis = 0; axis < 3; ++axis)
+        coordinates.push_back(m_mesh->nodeCoord(node, axis));
+  }
+  for (std::size_t i = 0; i < slice_nodes_.size(); ++i)
+    slice_pressures_[i] = pressure(slice_nodes_[i], i1);
+  const auto extracted = Clock::now();
+  metrics_.slice_extraction_seconds += std::chrono::duration<double>(extracted - start).count();
+
+  const auto write = [this](const std::string& name, const std::vector<float>& values) {
+    const auto path = std::filesystem::path(snap_folder_) / name;
+    std::ofstream output(path, std::ios::binary);
+    if (!output) throw std::runtime_error("Cannot open " + path.string());
+    output.write(reinterpret_cast<const char*>(values.data()), values.size() * sizeof(float));
+    output.close();
+    if (!output) throw std::runtime_error("Cannot write " + path.string());
+    metrics_.slice_mb += static_cast<double>(std::filesystem::file_size(path)) / 1e6;
+  };
+  if (first) write("slice_mesh.bin", coordinates);
+  write("slice_" + std::to_string(timestep) + ".bin", slice_pressures_);
+  metrics_.slice_write_seconds += std::chrono::duration<double>(Clock::now() - extracted).count();
+  ++metrics_.slice_count;
+}
+
 void SEMproxy::saveSlice(int timestep, const arrayReal& pressure)
 {
-  if (slice_nodes_.empty())
-  {
-    const int normal = slice_plane_ == "xy" ? 2 : (slice_plane_ == "xz" ? 1 : 0);
-    const float wanted = slice_position_ >= 0 ? slice_position_
-                                              : m_mesh->domainSize(normal) / 2;
-    float position = m_mesh->nodeCoord(0, normal);
-    for (int node = 1; node < m_mesh->getNumberOfNodes(); ++node)
-    {
-      const float c = m_mesh->nodeCoord(node, normal);
-      if (std::abs(c - wanted) < std::abs(position - wanted)) position = c;
-    }
-    const float tol = 1e-3f * m_mesh->getMinSpacing();
-    for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
-      if (std::abs(m_mesh->nodeCoord(node, normal) - position) <= tol)
-        slice_nodes_.push_back(node);
-  }
+  if (slice_nodes_.empty()) selectSliceNodes();
 
   const int a0 = (slice_plane_ == "yz") ? 1 : 0;
   const int a1 = (slice_plane_ == "xy") ? 1 : 2;

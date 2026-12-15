@@ -34,7 +34,8 @@ class SemProxyOptions
   bool is_snapshots_ = false;
   int snap_time_interval_ = 50;
   std::string snap_folder_ = ".";
-   bool is_slices_ = false;
+  bool is_slices_ = false;
+  bool slice_bin_ = false;
   std::string slice_plane_ = "xy";
   float slice_position_ = -1;
   std::string recepteur_file_ = "";
@@ -72,10 +73,15 @@ class SemProxyOptions
       throw std::runtime_error("quantize-bits requires snapshot output");
     if (rle_adaptive && (quantize_bits == 0 || !rle))
       throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
-    if ((is_snapshots_ || mode == "in-situ" || rle || quantize_bits != 0) &&
+    if (slice_bin_ && outputs == "sismograms")
+      throw std::runtime_error("slice-bin requires snapshot output");
+    const bool slices = is_slices_ || slice_bin_;
+    if (slices && slice_plane_ != "xy" && slice_plane_ != "xz" && slice_plane_ != "yz")
+      throw std::runtime_error("slice-plane must be xy, xz or yz");
+    if ((is_snapshots_ || slices || mode == "in-situ" || rle || quantize_bits != 0) &&
         snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
-    if (((mode == "ad-hoc" && is_snapshots_) || quantize_bits != 0) && snap_folder_.empty())
+    if (((mode == "ad-hoc" && is_snapshots_) || slices || quantize_bits != 0) && snap_folder_.empty())
       throw std::runtime_error("snapshot folder must not be empty");
   }
 
@@ -129,8 +135,10 @@ class SemProxyOptions
         cxxopts::value<int>(o.snap_time_interval_))(
         "snap-folder", "Directory for snapshot files",
         cxxopts::value<std::string>(o.snap_folder_))(        
-        "is-slices", "Save 2D slices instead of full snapshots",
+        "is-slices", "Save 2D pressure slices as PPM images",
         cxxopts::value<bool>(o.is_slices_))(
+        "slice-bin", "Save the slice mesh once and binary float32 pressures at each output",
+        cxxopts::value<bool>(o.slice_bin_))(
         "slice-plane", "Slice plane: xy | xz | yz",
         cxxopts::value<std::string>(o.slice_plane_))(
         "slice-position", "Plane position (negative: domain middle)",

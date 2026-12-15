@@ -43,6 +43,12 @@ struct SemProxyMetrics
   double simulated_time_seconds = 0;
   int snapshot_interval = 0;
   int snapshot_count = 0;  // Time steps with a full 3D field written, across all encodings.
+  // Binary slices have their own totals, including the one-time slice mesh.
+  std::string slice_plane;
+  float slice_position = 0;
+  std::size_t slice_node_count = 0;
+  int slice_count = 0;
+  double slice_extraction_seconds = 0, slice_write_seconds = 0, slice_mb = 0;
   std::size_t receiver_count = 0;
   std::string extrema_backend;
   std::string execution_space;
@@ -144,6 +150,8 @@ class SEMproxy
   void compressSismogramsRLE();
  private:
   void saveMesh();
+  void selectSliceNodes();
+  void saveBinarySlice(int timestep, const arrayReal& pressure);
   void saveQuantizedSnapshot(int timestep, const arrayReal& pressure);
   template <class Code>
   void writeQuantizedSnapshot(int timestep, const arrayReal& pressure);
@@ -182,9 +190,11 @@ class SEMproxy
 
   // slices
   bool is_slices_ = false;
+  bool slice_bin_ = false;
   std::string slice_plane_;
   float slice_position_ = -1;
   std::vector<int> slice_nodes_;
+  std::vector<float> slice_pressures_;
 
   // physics
   bool isElastic_;
