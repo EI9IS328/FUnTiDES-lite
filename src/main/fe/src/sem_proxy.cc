@@ -106,11 +106,13 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     std::filesystem::create_directories(snap_folder_);
   
   rle_ = opt.rle;
+  sismos_rle_only_ = opt.sismos_rle_only;
   rle_folder_ = opt.rle_folder;
-  if (rle_ && (quantize_bits_ == 0 || (process_sismograms_ && !is_in_situ_)))
+  if (sismos_rle_only_ ||
+      (rle_ && (quantize_bits_ == 0 || (process_sismograms_ && !is_in_situ_))))
   {
     std::filesystem::create_directories(rle_folder_);
-    if (process_snapshots_ && quantize_bits_ == 0)
+    if (rle_ && process_snapshots_ && quantize_bits_ == 0)
       std::ofstream(std::filesystem::path(rle_folder_) / "rle_snapshots.csv")
           << "timestep,time_s,values,runs,raw_bytes,rle_bytes,ratio,"
              "copy_s,encode_s,write_s\n";
@@ -248,10 +250,12 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     dt_ = opt.dt;
   }
   timemax_ = opt.timemax;
-  if ((is_in_situ_ || peak_pressure_) && (!std::isfinite(dt_) || dt_ <= 0 ||
-                                         !std::isfinite(timemax_) || timemax_ < dt_))
-    throw std::runtime_error("In-situ processing requires a finite positive dt and timemax >= dt");
+  if ((is_in_situ_ || peak_pressure_ || sismos_rle_only_) &&
+      (!std::isfinite(dt_) || dt_ <= 0 || !std::isfinite(timemax_) || timemax_ < dt_))
+    throw std::runtime_error("Expected a finite positive dt and finite timemax >= dt");
   const float step_count = timemax_ / dt_;
+  if (sismos_rle_only_ && static_cast<double>(step_count) > std::numeric_limits<std::int32_t>::max())
+    throw std::runtime_error("Too many time steps for the standalone RLE sismogram");
   if (peak_pressure_ && static_cast<double>(step_count) > std::numeric_limits<int>::max())
     throw std::runtime_error("Too many time steps for the peak pressure map");
   num_sample_ = step_count;
@@ -304,7 +308,7 @@ void SEMproxy::run()
     std::ofstream(std::filesystem::path(snap_folder_) / "quantized_snapshots.csv")
         << "timestep,bits,encoding,values,runs,file_bytes,ratio,"
            "quantize_s,rle_s,write_s\n";
-  metrics_.rle = rle_;
+  metrics_.rle = rle_ || sismos_rle_only_;
   metrics_.peak_pressure = peak_pressure_;
 #ifdef USE_KOKKOS
   metrics_.execution_space = Kokkos::DefaultExecutionSpace::name();
@@ -597,7 +601,7 @@ void SEMproxy::run()
 #endif
   }
 
-  if (!is_in_situ_ && process_sismograms_)
+  if (!is_in_situ_ && process_sismograms_ && !sismos_rle_only_)
   {
     const auto startSismogramTime = Clock::now();
     std::ofstream sismos("sismos.bin", std::ios::binary);
@@ -625,10 +629,12 @@ void SEMproxy::run()
         std::chrono::duration<double>(Clock::now() - startSismogramTime).count();
     metrics_.sismogram_mb =
         static_cast<double>(std::filesystem::file_size("sismos.bin")) / 1e6;
-
-    if (rle_) compressSismogramsRLE();
   }
-  else if (is_in_situ_)
+
+  if (!is_in_situ_ && process_sismograms_ && (rle_ || sismos_rle_only_))
+    compressSismogramsRLE();
+
+  if (is_in_situ_)
   {
     std::vector<PressureMeanVariance> receiver_results;
     if (process_sismograms_)
@@ -1192,19 +1198,40 @@ void SEMproxy::compressSismogramsRLE()
   using Clock = std::chrono::steady_clock;
   const int nbReceivers = static_cast<int>(receiver_coords_.size());
 
-  std::ofstream csv(std::filesystem::path(rle_folder_) / "rle_sismograms.csv");
-  csv << "receiver,values,runs,raw_bytes,rle_bytes,ratio,encode_s\n";
+  std::ofstream csv;
+  if (!sismos_rle_only_)
+  {
+    csv.open(std::filesystem::path(rle_folder_) / "rle_sismograms.csv");
+    csv << "receiver,values,runs,raw_bytes,rle_bytes,ratio,encode_s\n";
+  }
   const auto path = std::filesystem::path(rle_folder_) / "sismos.rle";
+  auto start = Clock::now();
   std::ofstream out(path, std::ios::binary);
   if (!out) throw std::runtime_error("Cannot open " + path.string());
+  if (sismos_rle_only_)
+  {
+    // The legacy stream has no header. Here sample i has time (i + 1) * dt.
+    const std::int32_t dimensions[2] = {nbReceivers, num_sample_};
+    out.write(reinterpret_cast<const char*>(dimensions), sizeof(dimensions));
+    out.write(reinterpret_cast<const char*>(&dt_), sizeof(dt_));
+    metrics_.rle_sismogram_header_bytes = sizeof(dimensions) + sizeof(dt_);
+  }
+  metrics_.rle_sismogram_write_seconds =
+      std::chrono::duration<double>(Clock::now() - start).count();
 
+  start = Clock::now();
   std::vector<float> signal(num_sample_);
+  metrics_.rle_sismogram_prepare_seconds =
+      std::chrono::duration<double>(Clock::now() - start).count();
   std::size_t rawBytes = 0;
   for (int r = 0; r < nbReceivers; ++r)
   {
+    start = Clock::now();
     for (int s = 0; s < num_sample_; ++s) signal[s] = pnAtReceiver(r, s);
+    metrics_.rle_sismogram_prepare_seconds +=
+        std::chrono::duration<double>(Clock::now() - start).count();
 
-    auto start = Clock::now();
+    start = Clock::now();
     const auto runs = rleEncode(signal.data(), signal.size());
     const double encodeSeconds =
         std::chrono::duration<double>(Clock::now() - start).count();
@@ -1218,12 +1245,18 @@ void SEMproxy::compressSismogramsRLE()
     const std::size_t encoded = sizeof(std::uint64_t) + rleBytes(runs);
     rawBytes += raw;
     metrics_.rle_sismogram_encode_seconds += encodeSeconds;
-    csv << std::setprecision(9) << r << ',' << signal.size() << ','
-        << runs.size() << ',' << raw << ',' << encoded << ','
-        << double(raw) / encoded << ',' << encodeSeconds << '\n';
+    if (!sismos_rle_only_)
+      csv << std::setprecision(9) << r << ',' << signal.size() << ','
+          << runs.size() << ',' << raw << ',' << encoded << ','
+          << double(raw) / encoded << ',' << encodeSeconds << '\n';
   }
+  start = Clock::now();
   out.close();
+  metrics_.rle_sismogram_write_seconds +=
+      std::chrono::duration<double>(Clock::now() - start).count();
   if (!out) throw std::runtime_error("Cannot write " + path.string());
   metrics_.rle_sismogram_raw_mb = rawBytes / 1e6;
+  metrics_.rle_sismogram_raw_file_mb =
+      (2 * sizeof(std::int32_t) + num_sample_ * sizeof(float) + rawBytes) / 1e6;
   metrics_.rle_sismogram_mb = std::filesystem::file_size(path) / 1e6;
 }

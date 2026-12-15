@@ -94,10 +94,14 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << ", \"write_seconds\": " << metrics.rle_write_seconds
            << ", \"snapshot_raw_mb\": " << metrics.rle_snapshot_raw_mb
            << ", \"snapshot_mb\": " << metrics.rle_snapshot_mb
+           << ", \"sismogram_prepare_seconds\": "
+           << metrics.rle_sismogram_prepare_seconds
            << ", \"sismogram_encode_seconds\": "
            << metrics.rle_sismogram_encode_seconds
            << ", \"sismogram_write_seconds\": "
            << metrics.rle_sismogram_write_seconds
+           << ", \"sismogram_header_bytes\": " << metrics.rle_sismogram_header_bytes
+           << ", \"sismogram_raw_file_mb\": " << metrics.rle_sismogram_raw_file_mb
            << ", \"sismogram_raw_mb\": " << metrics.rle_sismogram_raw_mb
            << ", \"sismogram_mb\": " << metrics.rle_sismogram_mb << "}";
   if (metrics.peak_pressure)

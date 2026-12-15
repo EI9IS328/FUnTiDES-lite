@@ -77,7 +77,11 @@ struct SemProxyMetrics
   int rle_snapshot_count = 0;
   double rle_copy_seconds = 0, rle_encode_seconds = 0, rle_write_seconds = 0;
   double rle_snapshot_raw_mb = 0, rle_snapshot_mb = 0;
+  double rle_sismogram_prepare_seconds = 0;
   double rle_sismogram_encode_seconds = 0, rle_sismogram_write_seconds = 0;
+  // Compare pressure payloads separately from whole files (including time data).
+  std::size_t rle_sismogram_header_bytes = 0;
+  double rle_sismogram_raw_file_mb = 0;
   double rle_sismogram_raw_mb = 0, rle_sismogram_mb = 0;
 };
 
@@ -191,6 +195,7 @@ class SEMproxy
   bool rle_adaptive_ = false;
 
   bool rle_ = false;
+  bool sismos_rle_only_ = false;
   std::string rle_folder_;
   std::vector<float> rle_buffer_;
 

@@ -43,6 +43,7 @@ class SemProxyOptions
   int quantize_bits = 0;
   bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
   bool rle = false;
+  bool sismos_rle_only = false;
   std::string rle_folder = "rle";
   
   void validate() const
@@ -74,6 +75,10 @@ class SemProxyOptions
       throw std::runtime_error("quantize-bits requires snapshot output");
     if (rle_adaptive && (quantize_bits == 0 || !rle))
       throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
+    if (sismos_rle_only && (mode != "ad-hoc" || outputs == "snapshots"))
+      throw std::runtime_error("sismos-rle-only requires ad-hoc sismogram output");
+    if (sismos_rle_only && rle_folder.empty())
+      throw std::runtime_error("sismos-rle-only requires a non-empty rle-folder");
     if (slice_bin_ && outputs == "sismograms")
       throw std::runtime_error("slice-bin requires snapshot output");
     if (peak_pressure && outputs == "sismograms")
@@ -159,6 +164,9 @@ class SemProxyOptions
         "rle", "Compress snapshots (every snap-time-interval steps) and "
         "sismograms with RLE",
         cxxopts::value<bool>(o.rle))(
+        "sismos-rle-only", "Write standalone sismos.rle instead of sismos.bin "
+        "in ad-hoc mode, without changing snapshot compression",
+        cxxopts::value<bool>(o.sismos_rle_only))(
         "rle-folder", "Output folder for RLE files and ratios",
         cxxopts::value<std::string>(o.rle_folder));
   }
