@@ -140,6 +140,30 @@ def precision_row(dense, case, size, interval, samples):
             "temporal_mean_absolute_error": abs(mean - reference_mean)}
 
 
+def sampling_validation_row(reference, ad_hoc, repeat, samples):
+    """Compare one real trial with the full and subsampled in-situ trajectory."""
+    rows = ad_hoc["snapshots"]["per_snapshot"]
+    k = reference["interval_steps"]
+    if samples != reference["reference_snapshots"] or (
+            [r["timestep_index"] for r in rows] != list(range(0, samples, k))):
+        raise ValueError(f"Instants ad-hoc incompatibles avec la référence pour l'essai {repeat}")
+    result = {"case": reference["case"], "elements": reference["elements"], "repeat": repeat,
+              "interval_steps": k, "reference_snapshots": samples, "analyzed_snapshots": len(rows)}
+    for metric, measured in (
+        ("maximum_absolute_pressure", max(r["maximum_absolute_pressure"] for r in rows)),
+        ("temporal_mean_pressure", fmean(r["mean_pressure"] for r in rows)),
+    ):
+        full = reference[f"reference_{metric}"]
+        sampled = reference[metric]
+        result[f"full_{metric}"] = full
+        result[f"subsampled_{metric}"] = sampled
+        result[f"ad_hoc_{metric}"] = measured
+        result[f"abs_diff_full_subsampled_{metric}"] = abs(full - sampled)
+        result[f"abs_diff_subsampled_ad_hoc_{metric}"] = abs(sampled - measured)
+        result[f"abs_diff_full_ad_hoc_{metric}"] = abs(full - measured)
+    return result
+
+
 def comparison_summary(records):
     groups = {}
     for record in records:
@@ -531,10 +555,10 @@ def main():
         receivers = output / "receivers.txt"
         analyzer=Path(__file__).resolve().parents[1]/"analyze.py"
         records=[]; validation=[]; precision=[]; peak_inputs=[]
+        sampling_validation = []
         for case,n in selected:
             for kind in args.data:
-                first = None
-                first_samples = None
+                ad_hoc_trials = []
                 for repeat in range(1,repetitions+1):
                     pair={}
                     modes=("ad-hoc","in-situ") if repeat%2 else ("in-situ","ad-hoc")
@@ -542,9 +566,8 @@ def main():
                         directory=work/f"{case}-n{n}-{kind}-run{repeat:02d}-{mode}"
                         print(f"{case} N={n} {kind} essai {repeat}/{repetitions} : {mode}",flush=True)
                         values,stats,samples=execute(config,n,kind,mode,k,directory,receivers,analyzer)
-                        if repeat == 1 and mode == "ad-hoc":
-                            first = stats
-                            first_samples = samples
+                        if kind == "snapshots" and case in CASES and mode == "ad-hoc":
+                            ad_hoc_trials.append((repeat, stats, samples))
                         records.append({"data":kind,"case":case,"elements":n,"mode":mode,"repeat":repeat,"samples":samples,"measurements":values})
                         pair[mode]=stats
                     validation.extend(compare_statistics(pair["ad-hoc"],pair["in-situ"],kind,case,n,repeat))
@@ -555,11 +578,14 @@ def main():
                     print(f"{case} N={n} : référence in-situ à chaque pas",flush=True)
                     reference = work / f"{case}-n{n}-precision-reference"
                     _,dense,dense_samples=execute(config,n,kind,"in-situ",1,reference,receivers,analyzer)
-                    if dense_samples != first_samples:
-                        raise ValueError("Nombre de pas différent entre la référence et les essais")
-                    peak_inputs.append((dense,first,n,k))
+                    peak_inputs.append((dense, ad_hoc_trials[0][1], n, k))
                     for interval in sorted(config["precision_intervals"]):
-                        precision.append(precision_row(dense, case, n, interval, dense_samples))
+                        row = precision_row(dense, case, n, interval, dense_samples)
+                        precision.append(row)
+                        if interval == k:
+                            for repeat, stats, samples in ad_hoc_trials:
+                                sampling_validation.append(sampling_validation_row(row, stats, repeat, samples))
+                    write_csv(output / "sampling_validation.csv", sampling_validation)
                     save_results(output,records,validation,precision)
                     finish_trial(reference, output)
         summary=save_results(output,records,validation,precision)
