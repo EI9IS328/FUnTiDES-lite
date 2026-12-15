@@ -1,7 +1,6 @@
 """Run and compare real ad-hoc and in-situ TP2 measurements."""
 
 import argparse
-from html import escape
 import json
 import math
 from pathlib import Path
@@ -270,58 +269,6 @@ def plot_precision(precision, output, plt):
     plt.close(fig)
 
 
-def html_table(headers, rows):
-    def cell(value):
-        return escape(f"{value:.8g}" if isinstance(value,float) else str(value))
-    return ("<table><thead><tr>"+"".join(f"<th>{cell(v)}</th>" for v in headers)+
-            "</tr></thead><tbody>"+"".join("<tr>"+"".join(f"<td>{cell(v)}</td>" for v in row)+"</tr>" for row in rows)+"</tbody></table>")
-
-
-def write_html(output, summary, validation, precision, config):
-    groups={}
-    for r in summary:
-        groups.setdefault((r["data"],r["elements"],r["mode"]),{})[r["metric"]]=r["median"]
-    totals=html_table(("Données","N","Mode","Temps complet médian (s)","Brut (MB)","Statistiques (MB)"),
-        ([kind,n,mode,m["workflow_seconds"],m["raw_mb"],m["statistics_mb"]] for (kind,n,mode),m in sorted(groups.items())))
-    operations=html_table(("Données","N","Mode","Lecture brute (s)","Calcul des statistiques (s)","Écriture brute (s)","Écriture des statistiques (s)"),
-        ([kind,n,mode,*[m[key] for key in ("read_seconds","analysis_seconds","write_raw_seconds","write_statistics_seconds")]] for (kind,n,mode),m in sorted(groups.items())))
-    snapshots = html_table(
-        ("N", "Intervalle k", "Instants retenus", "Maximum de |p|", "Perte du pic (%)",
-         "Moyenne temporelle de la moyenne spatiale", "Écart absolu de la moyenne"),
-        ([r["elements"], r["interval_steps"], r["analyzed_snapshots"], r["maximum_absolute_pressure"],
-          r["peak_loss_percent"] if r["peak_loss_percent"] is not None else "Indéfinie (pic nul)",
-          r["temporal_mean_pressure"], r["temporal_mean_absolute_error"]] for r in precision))
-    names=dict(zip(FIELDS,("Minimum","Maximum","Maximum absolu","Moyenne","Variance")))
-    signals=html_table(("N","Récepteur (index 0…)","Statistique","Ad-hoc","In-situ"),
-        ([r["elements"],r["index"],names[r["statistic"]],r["ad_hoc"],r["in_situ"]]
-         for r in validation if r["data"]=="sismograms" and r["repeat"]==1))
-    text=("<!doctype html><html lang='fr'><meta charset='utf-8'><title>Comparaison TP2</title>"
-          "<style>body{font-family:sans-serif;margin:2rem}table{border-collapse:collapse;margin:1rem 0}"
-          "th,td{border:1px solid #aaa;padding:.5rem;text-align:right}th{background:#eee}</style>"
-          "<h1>Comparaison ad-hoc / in-situ</h1>"
-          f"<p>{config['repetitions']} essais par taille, type et mode. Champs analysés tous les "
-          f"{config['parameters']['snap-time-interval']} pas pour les temps ; récepteurs à chaque pas. "
-          "Campagnes indépendantes. Les figures et ce rapport sont générés après les chronomètres.</p>"
-          "<h2>1. Temps complet et stockage</h2>"+totals+
-          "<h2>2. Détail des opérations — médianes</h2>"+operations+
-          "<p>0 signifie une opération absente. Lecture en mémoire incluse dans le calcul. "
-          "Écriture brute incluant la préparation de sortie. MB = 1 000 000 octets ; logs et rapports exclus.</p>"
-          "<h2>3. Qualité des snapshots selon leur fréquence</h2>"+snapshots+
-          "<p>Pour chaque taille de référence, une simulation in-situ à k = 1 fournit les statistiques "
-          "de tous les pas, hors médianes des temps. Les indices 0, k, 2k… reproduisent la cadence "
-          "ad-hoc sur la même trajectoire. Les écarts mesurent le seul effet de cet échantillonnage. "
-          "La moyenne utilise les pressions moyennes signées des instants retenus. "
-          "Les figures d’évolution du pic utilisent le premier essai ad-hoc réel et la référence in-situ.</p>"
-          "<h2>4. Statistiques des sismogrammes — premier essai</h2>"+signals+
-          "<p>Les deux modes échantillonnent les récepteurs à chaque pas. La cadence des snapshots "
-          "ne modifie donc pas ces signaux. La variance est en unités de pression au carré, "
-          "les autres statistiques en unités de pression. "
-          "Les valeurs de chaque essai et les écarts absolus sont dans validation.csv. Aucun seuil d'acceptation. "
-          "Python/NumPy et C++/Kokkos peuvent avoir des coûts de calcul différents. "
-          "Les transferts GPU/hôte ne sont pas isolés par les chronomètres actuels.</p></html>")
-    (output/"statistics.html").write_text(text,encoding="utf-8")
-
-
 def save_results(output, records, validation, precision):
     write_csv(output/"runs.csv",[{k:v for k,v in r.items() if k!="measurements"}|r["measurements"] for r in records])
     summary=comparison_summary(records)
@@ -429,39 +376,6 @@ def plot_extrema_comparison(summary, output, plt):
     plt.close(fig)
 
 
-def write_extrema_html(output, summary, config):
-    groups = {}
-    for row in summary:
-        groups.setdefault((row["elements"], row["backend"]), {})[row["metric"]] = row["median"]
-    table = html_table(
-        ("N", "Calcul des extrema", "Préparation (s)", "Calcul (s)", "Récupération (s)",
-         "Total du bloc (s)", "Entrée copiée (octets)", "Résultat copié (octets)", "Workflow (s)"),
-        ([size, backend, *[values[key] for key in (
-            "prepare_seconds", "compute_seconds", "result_seconds", "total_seconds",
-            "input_bytes", "result_bytes", "workflow_seconds")]]
-         for (size, backend), values in sorted(groups.items())))
-    text = (
-        '<!doctype html><html lang="fr"><meta charset="utf-8"><title>Extrema CPU/GPU</title>'
-        '<style>body{font-family:sans-serif;margin:2rem}table{border-collapse:collapse}'
-        'td,th{border:1px solid #aaa;padding:.5rem;text-align:right}</style>'
-        '<h1>Extrema CPU hôte / GPU dans une simulation CUDA</h1>'
-        f'<p>Médianes de {config["repetitions"]} essais, champs analysés tous les '
-        f'{config["parameters"]["snap-time-interval"]} pas. Chaque temps est cumulé '
-        'sur une exécution. Le bloc ne comprend ni le calcul physique ni le JSON.</p>'
-        + table + '<p>cpu : parcours séquentiel après copie vers un tampon hôte ; '
-        'kokkos : réduction CUDA et récupération de min/max et du drapeau de validité. '
-        'Le maximum absolu est déduit des extrema. Les allocations sont hors du bloc.</p>'
-        '<p>Le total est mesuré indépendamment : sa médiane ne se déduit pas en additionnant '
-        'les médianes des composantes. Les octets indiquent les copies explicites cumulées, '
-        'pas le trafic physique UVM/PCIe. Les mises à disposition peuvent inclure des migrations '
-        'et de la synchronisation. Le workflow complet inclut aussi moyenne/variance et les écritures.</p>'
-        '<p>Les résultats des extrema à chaque pas sont dans extrema.csv, sans seuil arbitraire. '
-        'Des simulations indépendantes ne garantissent pas des champs bit à bit identiques ; '
-        'une différence entre résultats ne suffit pas à incriminer la réduction.</p>'
-        '<p>Figure : <a href="figures/cpu_gpu_extrema.svg">calcul et coût total</a>.</p></html>')
-    (output / "cpu_gpu.html").write_text(text, encoding="utf-8")
-
-
 def compare_cpu_gpu(config, cases, help_text):
     if "--extrema-backend" not in help_text:
         raise ValueError("Recompiler semproxy : --extrema-backend est absent")
@@ -505,7 +419,6 @@ def compare_cpu_gpu(config, cases, help_text):
                 finish_trial(work / f"{case}-n{n}-run{repeat:02d}-{backend}", output)
     summary = extrema_summary(records)
     plot_extrema_comparison(summary, figures, plt)
-    write_extrema_html(output, summary, config)
     finish_campaign(output, work, len(selected) * 2 * config["repetitions"])
     print(f"Résultats CPU/GPU : {output}")
 
@@ -595,7 +508,6 @@ def main():
             plot_peak(dense,sparse,n,k,figures,plt)
         if precision:
             plot_precision(precision, figures, plt)
-        write_html(output,summary,validation,precision,config)
         finish_campaign(output, work, timed_runs)
         print(f"Campagne terminée. Tableaux : {output} ; figures : {figures}")
     except (OSError,ValueError,KeyError,TypeError,IndexError,RuntimeError,ImportError,
