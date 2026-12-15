@@ -1,4 +1,4 @@
-"""Measure the overhead and sampling error of the in-situ peak pressure map.
+"""Measure peak map overhead on all meshes and sampling error on S, M and L.
 
 python3 scripts/benchmarks/benchmark_peak.py scripts/benchmarks/compare_config.json
 """
@@ -87,21 +87,31 @@ def simulate(config, size, directory, kind, cadence=None):
             "mesh_bytes": data.get("mesh_bytes", 0)}
 
 
-def summary_rows(records):
-    for case in CASES:
-        rows = [r for r in records if r["case"] == case]
-        if not rows:
-            continue
-        info = {"case": case, "elements": rows[0]["elements"]}
+def summary_rows(records, snapshot_count):
+    groups = {}
+    for row in records:
+        groups.setdefault((row["elements"], row["case"]), []).append(row)
+    for (size, case), rows in sorted(groups.items()):
+        info = {"case": case, "elements": size}
         times = {}
         for kind in ("baseline", "peak"):
             trials = [r for r in rows if r["kind"] == kind]
             times[kind] = {r["repeat"]: r["total_seconds"] for r in trials}
+            if not trials or len(times[kind]) != len(trials):
+                raise ValueError(f"Essai manquant ou en double pour N={size}, {kind}")
             for key in trials[0]:
                 if key.endswith("_seconds"):
                     yield {**info, "kind": kind, "metric": key, "unit": "s",
                            **summarize(r[key] for r in trials)}
+            if kind == "peak":
+                # Each raw pressure field has the same float32 payload as the map.
+                # No intermediate snapshots are written in the timed runs.
+                for key, factor in (("field_bytes", 1), ("theoretical_snapshot_bytes", snapshot_count)):
+                    yield {**info, "kind": kind, "metric": key, "unit": "bytes",
+                           **summarize(r["field_bytes"] * factor for r in trials)}
         # Pair before aggregating. Negative differences due to noise are kept.
+        if times["baseline"].keys() != times["peak"].keys():
+            raise ValueError(f"Paires d'essais incomplètes pour N={size}")
         overhead = [100 * (times["peak"][i] - base) / base for i, base in times["baseline"].items()]
         yield {**info, "kind": "paired", "metric": "overhead_percent", "unit": "%",
                **summarize(overhead)}
@@ -133,18 +143,19 @@ def plot_results(summary, precision, reference, figures):
         fig.savefig(figures / f"peak_{name}.svg")
         plt.close(fig)
 
-    rows = [r for r in summary if r["kind"] == "paired"]
-    labels = [f"{r['case']} · N={r['elements']}" for r in rows]
-    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
-    ax.bar(labels, [r["median"] for r in rows], width=.55, color="#2878b5")
+    overhead = [r for r in summary if r["metric"] == "overhead_percent"]
+    sizes = [r["elements"] for r in overhead]
+    fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
+    ax.plot(sizes, [r["median"] for r in overhead], "o-", color="#2878b5", linewidth=2)
     ax.axhline(0, color="0.35", linewidth=.8)
-    ax.set(title="Surcoût de la carte d’amplitude maximale", ylabel="Surcoût médian (%)")
+    ax.set(title="Surcoût de la carte d’amplitude maximale", ylabel="Surcoût médian (%)",
+           xlabel="Éléments par direction N", xticks=sizes)
     save(fig, ax, "overhead")
 
     fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
-    for case, label, style, color in zip(CASES, labels, ("o-", "^--", "s-."),
-                                         ("#2878b5", "#d66a14", "#178566")):
+    for case, style, color in zip(CASES, ("o-", "^--", "s-."), ("#2878b5", "#d66a14", "#178566")):
         samples = [r for r in precision if r["case"] == case]
+        label = f"{case} · N={samples[0]['elements']}"
         ax.plot([r["k"] for r in samples], [100 * r["normalized_rmse"] for r in samples],
                 style, color=color, label=label, linewidth=2)
     ax.set(title="Erreur sur la carte 3D", xlabel="Intervalle entre snapshots (pas)",
@@ -153,13 +164,15 @@ def plot_results(summary, precision, reference, figures):
     ax.legend(frameon=False)
     save(fig, ax, "accuracy")
 
-    rows = [r for r in precision if r["k"] == reference]
-    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
-    ax.plot(labels, [r["field_bytes"] / 1e6 for r in rows], "o-", color="#2878b5",
-            label="Carte en mémoire")
-    ax.plot(labels, [r["sampled_pressure_bytes"] / 1e6 for r in rows], "^--", color="#d66a14",
-            label=f"Snapshots sur disque · k={reference}")
-    ax.set(title="Volume des champs de pression hors maillage", ylabel="Volume (Mo)", yscale="log")
+    fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
+    for metric, style, color, label in (
+        ("field_bytes", "o-", "#2878b5", "Carte en mémoire"),
+        ("theoretical_snapshot_bytes", "^--", "#d66a14", f"Snapshots sur disque · modèle à k={reference}"),
+    ):
+        volumes = [r["median"] / 1e6 for r in summary if r["metric"] == metric]
+        ax.plot(sizes, volumes, style, color=color, label=label, linewidth=2)
+    ax.set(title="Volume des champs de pression hors maillage", ylabel="Volume (Mo)", yscale="log",
+           xlabel="Éléments par direction N", xticks=sizes)
     ax.legend(frameon=False)
     save(fig, ax, "memory")
 
@@ -168,13 +181,15 @@ def run(config):
     help_text = subprocess.check_output([config["executable"], "--help"], text=True)
     if "--peak-pressure" not in help_text:
         raise ValueError("Recompiler semproxy avec la prise en charge de --peak-pressure")
-    sizes = get_sizes(config, CASES)
+    sizes = get_sizes(config)
     params = config["parameters"]
-    # One accuracy run per size. S and M check exact equality at k=1.
+    reference = params["snap-time-interval"]
+    snapshot_count = len(range(0, sample_count(params), reference))
+    # Only the three reference meshes write raw fields for accuracy checks.
     # For L, save the coarsest cadence that still covers all requested k > 1.
     intervals = [k for k in config["precision_intervals"] if k > 1]
-    cadence = {"S": 1, "M": 1, "L": gcd(*intervals) if params["snap-time-interval"] > 1 else 1}
-    required = max(storage_bytes(params, size, cadence[case]) for case, size in sizes)
+    cadence = {"S": 1, "M": 1, "L": gcd(*intervals) if reference > 1 else 1}
+    required = max(storage_bytes(params, size, cadence.get(case)) for case, size in sizes)
     info = environment(config, config["storage"]["directory"])
     info["timing"] = ("simulation.total_seconds de semproxy, initialisation et finalisation incluses, "
                       "hors metrics.json. Surcoût par paire. Essais de précision exclus.")
@@ -190,16 +205,16 @@ def run(config):
                 records.append({"case": case, "elements": size, "repeat": repeat, "kind": kind, **data})
                 write_csv(output / "runs.csv", records)
                 finish_trial(directory, output, peak_pressure=kind == "peak")
-            summary = list(summary_rows(records))
+            summary = list(summary_rows(records, snapshot_count))
             write_csv(output / "summary.csv", summary)
 
-    for case, size in sizes:
+    for case, size in get_sizes(config, CASES):
         print(f"{case} N={size} — précision, sortie tous les {cadence[case]} pas", flush=True)
         directory = work / f"{case}-n{size}-accuracy"
         precision.extend(accuracy(config, case, size, directory, cadence[case], output / "figures"))
         write_csv(output / "precision.csv", precision)
         finish_trial(directory, output, peak_pressure=True)
-    plot_results(summary, precision, params["snap-time-interval"], output / "figures")
+    plot_results(summary, precision, reference, output / "figures")
     finish_campaign(output, work, 2 * len(sizes) * config["repetitions"])
 
 
