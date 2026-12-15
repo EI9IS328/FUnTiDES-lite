@@ -592,3 +592,22 @@ python3 scripts/benchmarks/summarize_tp3_rle.py
 ```
 
 Tests unitaires du RLE : `clang++ -std=c++17 -O2 -Isrc/main/fe/include tests/test_rle.cpp -o test_rle && ./test_rle`.
+
+### Campagne RLE : résultats (CREMI)
+
+Mesures sur une machine du CREMI (24 cœurs, gcc 14, Kokkos/OpenMP Release,
+`OMP_NUM_THREADS=8`), tailles 12 à 40 éléments par côté, 3 répétitions
+(médiane), sorties dans `/tmp` (disque en mémoire). Résultats :
+`benchmarks/results/tp3-rle/summary.csv` et `figures/`.
+
+```sh
+OUT=/tmp/tp3rle bash scripts/benchmarks/run_tp3_rle.sh
+python3 scripts/benchmarks/summarize_tp3_rle.py /tmp/tp3rle
+python3 scripts/benchmarks/plot_tp3_rle.py /tmp/tp3rle/summary.csv --out figures
+```
+
+À la taille 40, le volume écrit est divisé par 4,7 en 8 bits avec RLE adaptatif
+(3,6 en 8 bits seul, 1,8 en 8 bits avec RLE partout, 0,6 pour le RLE sur floats
+bruts). La compression ajoute entre 0,3 % et 2,7 % du temps de calcul. Les
+écritures vers `/tmp` sont quasi instantanées : le gain de temps d'écriture sur
+un vrai disque n'est pas mesuré ici.
