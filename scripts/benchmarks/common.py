@@ -260,7 +260,7 @@ def start_campaign(name, config, peak_bytes, info=None):
     return output, work
 
 
-def finish_trial(directory, output, *, render_steps=(), render_kind="both"):
+def finish_trial(directory, output, *, render_steps=(), render_kind="both", peak_pressure=False):
     """Keep the original measurements. Only discard files from a validated trial."""
     folder = directory / "snapshots"
     figures = directory / "figures"
@@ -289,6 +289,8 @@ def finish_trial(directory, output, *, render_steps=(), render_kind="both"):
         files.extend(folder / f"slice_{step}.bin" for step in render_steps)
     else:
         files = [directory / "sismos.bin", folder / "mesh.bin"]
+        if peak_pressure:
+            files.append(folder / "peak_pressure.bin")
         files.extend(p for p in folder.glob("snapshot_*.bin") if p.stem.removeprefix("snapshot_").isdigit())
     files.extend(directory / f"{name}.log" for name in
                  ("simulation", "analysis", "snapshots", "sismos", "propagation"))

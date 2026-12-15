@@ -198,7 +198,7 @@ def compare_peak(directory, interval):
     return peak, sampled, interval, stats
 
 
-def plot_peak(directory, interval, requested_z, out_dir):
+def plot_peak(directory, interval, requested_z, out_dir, *, filename=None):
     peak, sampled, interval, stats = compare_peak(directory, interval)
     coordinates = load_mesh(directory / "mesh.bin")
     if len(coordinates) != len(peak):
@@ -233,13 +233,14 @@ def plot_peak(directory, interval, requested_z, out_dir):
         ax.set(xlabel="x (m)", ylabel="y (m)", aspect="equal")
     fig.suptitle(f"Maximum temporel de |p| · coupe à z = {z:g} m")
     out_dir.mkdir(parents=True, exist_ok=True)
-    output = out_dir / f"peak_pressure_k{interval}.svg"
+    output = out_dir / (filename or f"peak_pressure_k{interval}.svg")
     fig.savefig(output)
     plt.close(fig)
     print(f"Erreur maximale 3D : {stats['maximum_absolute_error']:.6g}")
     print(f"RMSE normalisée 3D : {stats['normalized_rmse']:.6g}")
     print(f"Nœuds sous-estimés : {stats['underestimated_percent']:.6g} %")
     print(output)
+    return stats
 
 
 def main():
