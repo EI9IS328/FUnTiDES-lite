@@ -57,10 +57,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   is_slices_ = opt.is_slices_;
   slice_plane_ = opt.slice_plane_;
   slice_position_ = opt.slice_position_;
-  if (is_slices_) std::filesystem::create_directories(snap_folder_);
-
-  if (is_snapshots_)
-  if (is_snapshots_ || quantize_bits_ != 0)
+  if (is_slices_ || is_snapshots_ || quantize_bits_ != 0)
     std::filesystem::create_directories(snap_folder_);
   
   rle_ = opt.rle;
@@ -370,6 +367,8 @@ void SEMproxy::run()
       saveSlice(indexTimeSample);
       metrics_.snapshot_write_seconds +=
           std::chrono::duration<double>(Clock::now() - startSliceTime).count();
+    }
+
     if (process_snapshots_ && (quantize_bits_ != 0 || rle_) &&
         indexTimeSample % snap_time_interval_ == 0)
     {
