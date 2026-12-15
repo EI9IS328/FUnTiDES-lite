@@ -18,8 +18,7 @@ FIELDS = (
     "minimum_pressure", "maximum_pressure", "maximum_absolute_pressure",
     "mean_pressure", "pressure_variance",
 )
-OPERATIONS = ("write", "read", "analysis")
-COLORS = {"write": "#2878b5", "read": "#2b9348", "analysis": "#e58525"}
+MODE_COLORS = {"ad-hoc": "#2878b5", "in-situ": "#d66a14"}
 STYLES = {"ad-hoc": "-", "in-situ": "--"}
 MARKERS = {"ad-hoc": "o", "in-situ": "^"}
 
@@ -165,70 +164,111 @@ def sampling_validation_row(reference, ad_hoc, repeat, samples):
 
 def comparison_summary(records):
     groups = {}
+    pairs = {}
     for record in records:
-        key = (record["data"], record["case"], record["elements"], record["mode"])
-        groups.setdefault(key, []).append(record)
-    return [{"data": kind, "case": case, "elements": size, "mode": mode,
-             "metric": metric,
-             "unit": "MB" if metric.endswith("_mb") else "s",
-             **summarize(row["measurements"][metric] for row in group)}
-            for (kind, case, size, mode), group in sorted(groups.items())
-            for metric in group[0]["measurements"]]
+        key = (record["data"], record["case"], record["elements"])
+        mode = record["mode"]
+        groups.setdefault((*key, mode), []).append(record)
+        pair = pairs.setdefault(key, {}).setdefault(record["repeat"], {})
+        elapsed = number(record["measurements"]["workflow_seconds"], "workflow_seconds")
+        if not elapsed or mode in pair:
+            raise ValueError(f"Durée nulle ou essai en double pour {key}, {mode}")
+        pair[mode] = elapsed
+    summary = [{"data": kind, "case": case, "elements": size, "mode": mode,
+                "metric": metric, "unit": "MB" if metric.endswith("_mb") else "s",
+                **summarize(row["measurements"][metric] for row in group)}
+               for (kind, case, size, mode), group in sorted(groups.items())
+               for metric in group[0]["measurements"]]
+    # Pair by repeat before aggregating, even when execution order is reversed.
+    for (kind, case, size), trials in pairs.items():
+        if any(pair.keys() != {"ad-hoc", "in-situ"} for pair in trials.values()):
+            raise ValueError(f"Paire ad-hoc / in-situ incomplète pour {kind}, N={size}")
+        ratios = [p["ad-hoc"] / p["in-situ"] for p in trials.values()]
+        summary.append({"data": kind, "case": case, "elements": size, "mode": "paired",
+                        "metric": "speedup", "unit": "ratio", **summarize(ratios)})
+    return summary
 
 
 def plot_results(summary, output, config, plt):
-    labels = {"read_seconds": "Lecture brute", "write_raw_seconds": "Écriture brute",
-              "write_statistics_seconds": "Écriture des statistiques", "analysis_seconds": "Calcul des statistiques"}
-    colors = dict(zip(labels, ("#2b9348", "#2878b5", "#9467bd", "#e58525")))
     titles = {"snapshots": "Snapshots", "sismograms": "Sismogrammes"}
-    def curve(ax, selected, metric, mode, color, label, log=False):
-        rows = sorted((r for r in selected if r["metric"] == metric and r["mode"] == mode
-                       and (not log or r["median"] > 0)), key=lambda r: r["elements"])
-        if rows:
-            ax.plot([r["elements"] for r in rows], [r["median"] for r in rows],
-                    linestyle=STYLES[mode], marker=MARKERS[mode], color=color, label=label)
+    kinds = [kind for kind in titles if any(r["data"] == kind for r in summary)]
     k = config["parameters"]["snap-time-interval"]
-    for kind, title in titles.items():
-        selected = [r for r in summary if r["data"] == kind]
-        if not selected:
-            continue
-        cadence = f"mêmes champs analysés, k={k}" if kind == "snapshots" else "mêmes récepteurs, chaque pas"
-        fig, ax = plt.subplots(figsize=(12, 6))
-        for metric, label in labels.items():
-            for mode in STYLES:
-                curve(ax, selected, metric, mode, colors[metric], f"{label} — {mode}", log=True)
+    operations = (
+        ("read_seconds", "Lecture brute", "#178566"),
+        ("write_raw_seconds", "Écriture brute", "#2878b5"),
+        ("analysis_seconds", "Calcul des statistiques", "#d66a14"),
+        ("write_statistics_seconds", "Écriture des statistiques", "#8554aa"),
+    )
+    sizes = sorted({r["elements"] for r in summary})
+    medians = {(r["data"], r["mode"], r["metric"], r["elements"]): r["median"] for r in summary}
+
+    def values(kind, mode, metric):
+        return [medians[kind, mode, metric, size] for size in sizes]
+
+    def format_axis(ax, title, ylabel, *, bars=False):
+        ax.set(title=title, xlabel="Éléments par direction N", ylabel=ylabel)
+        ax.set_xticks(range(len(sizes)) if bars else sizes, sizes)
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", alpha=.22)
+
+    def save(fig, name):
+        fig.savefig(output / f"{name}.svg")
+        plt.close(fig)
+
+    for kind in kinds:
+        cadence = f"k = {k}" if kind == "snapshots" else "chaque pas"
+        title = f"{titles[kind]} · {cadence}"
+        fig, ax = plt.subplots(figsize=(10, 4.8), layout="constrained")
+        for mode in STYLES:
+            for metric, label, color in operations:
+                series = values(kind, mode, metric)
+                # Raw I/O is absent in situ. Keep gaps for any zero timers on a log axis.
+                if any(series):
+                    ax.plot(sizes, [v or math.nan for v in series], color=color, linewidth=2,
+                            linestyle=STYLES[mode], marker=MARKERS[mode], label=f"{label} · {mode}")
         ax.set_yscale("log")
-        ax.set(xlabel="Éléments par direction N", ylabel="Temps médian sur une simulation (s, log)",
-               title=f"{title} : coûts détaillés — {cadence}")
-        ax.grid(alpha=.25, which="both"); ax.legend(fontsize=8, handlelength=4, ncol=2)
-        fig.text(.5,.02,"Ad-hoc : continu + ronds ; in-situ : discontinu + triangles.\n"
-                 "Lecture et écriture brutes in-situ : 0 s, hors axe log. Lecture en mémoire incluse dans le calcul.",ha="center",fontsize=9)
-        fig.tight_layout(rect=(0,.1,1,1)); fig.savefig(output/f"costs_{kind}.svg"); plt.close(fig)
-        fig, ax = plt.subplots(figsize=(10,5))
-        for mode, color in (("ad-hoc","#2878b5"),("in-situ","#e58525")):
-            curve(ax,selected,"workflow_seconds",mode,color,mode)
-        ax.set(xlabel="Éléments par direction N",ylabel="Temps complet médian (s)",
-               title=f"Workflow {title.lower()} seul — {cadence}")
-        ax.set_ylim(bottom=0); ax.grid(alpha=.25); ax.legend(handlelength=4)
-        fig.text(.5,.02,"Simulation + calcul des statistiques + toutes les écritures ; lecture Python en ad-hoc.\n"
-                 "Ad-hoc : continu + ronds ; in-situ : discontinu + triangles.",ha="center",fontsize=9)
-        fig.tight_layout(rect=(0,.1,1,1)); fig.savefig(output/f"total_{kind}.svg"); plt.close(fig)
-    kinds = [kind for kind in titles if any(r["data"]==kind for r in summary)]
-    fig, axes = plt.subplots(len(kinds),2,figsize=(13,4*len(kinds)),squeeze=False)
+        format_axis(ax, f"Coûts par simulation · {title}", "Temps médian (s)")
+        ax.legend(loc="center left", bbox_to_anchor=(1, .5), handlelength=3.5,
+                  fontsize=9, frameon=False)
+        save(fig, f"costs_{kind}")
+
+        fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
+        for mode, color in MODE_COLORS.items():
+            ax.plot(sizes, values(kind, mode, "workflow_seconds"), color=color, linewidth=2,
+                    linestyle=STYLES[mode], marker=MARKERS[mode], label=mode)
+        format_axis(ax, f"Workflow complet · {title}", "Temps médian (s)")
+        ax.set_ylim(bottom=0)
+        ax.legend(handlelength=3.5, frameon=False)
+        save(fig, f"total_{kind}")
+
+    fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
+    ax.axhline(1, color="0.4", linestyle=":", label="Durées égales")
+    for kind, color, marker in (("snapshots", "#2878b5", "o"), ("sismograms", "#178566", "s")):
+        if kind in kinds:
+            ax.plot(sizes, values(kind, "paired", "speedup"), color=color, marker=marker,
+                    linewidth=2, label=titles[kind])
+    format_axis(ax, "Accélération du workflow en in-situ", "Rapport médian des temps ad-hoc / in-situ")
+    ax.legend(loc="lower center", bbox_to_anchor=(.5, 1.07), ncol=3, frameon=False)
+    save(fig, "speedup")
+
+    fig, axes = plt.subplots(len(kinds), 2, figsize=(12, 3.8 * len(kinds)),
+                             squeeze=False, layout="constrained")
     for row, kind in enumerate(kinds):
-        selected=[r for r in summary if r["data"]==kind]
-        sizes=sorted({r["elements"] for r in selected})
-        for col,(metric,label) in enumerate((("write_seconds","Temps d’écriture (s)"),("total_mb","Volume écrit (MB)"))):
-            ax=axes[row,col]
-            for mode,offset,color in (("ad-hoc",-.18,"#2878b5"),("in-situ",.18,"#e58525")):
-                values=[next(r["median"] for r in selected if r["elements"]==size and r["mode"]==mode and r["metric"]==metric) for size in sizes]
-                bars=ax.bar([i+offset for i in range(len(sizes))],values,width=.36,label=mode,color=color)
-                ax.bar_label(bars,fmt="%.3g",padding=3,fontsize=8)
-            ax.set_xticks(range(len(sizes)),sizes)
-            ax.set(xlabel="Éléments par direction N",ylabel=label,title=titles[kind])
-            ax.margins(y=.2); ax.legend(); ax.grid(axis="y",alpha=.2)
-    fig.suptitle("Écritures : ad-hoc = brut + statistiques ; in-situ = statistiques. Médianes des essais.")
-    fig.tight_layout(rect=(0,0,1,.94)); fig.savefig(output/"writes.svg"); plt.close(fig)
+        for ax, metric, label in zip(axes[row], ("write_seconds", "total_mb"),
+                                     ("Temps médian (s)", "Volume médian (Mo)")):
+            series = {mode: values(kind, mode, metric) for mode in MODE_COLORS}
+            for mode, offset in (("ad-hoc", -.19), ("in-situ", .19)):
+                ax.bar([i + offset for i in range(len(sizes))], series[mode],
+                       width=.38, label=mode, color=MODE_COLORS[mode])
+            # Keep the much smaller statistics files visible alongside 3D fields.
+            combined = series["ad-hoc"] + series["in-situ"]
+            if min(combined) > 0 and max(combined) >= 100 * min(combined):
+                ax.set_yscale("log")
+                ax.set_ylim(bottom=min(combined) / 10)
+            format_axis(ax, titles[kind], label, bars=True)
+            ax.legend(loc="upper center", bbox_to_anchor=(.5, -.18), ncol=2, frameon=False)
+    fig.suptitle("Écritures par simulation · données brutes et statistiques")
+    save(fig, "writes")
 
 
 def plot_peak(dense, sparse, size, k, output, plt):
@@ -263,8 +303,7 @@ def plot_precision(precision, output, plt):
         ax.set_ylim(bottom=0)
         ax.grid(alpha=.25)
         ax.legend()
-    fig.suptitle("Effet de la cadence des snapshots sur une même simulation par taille\n"
-                 "Statistiques in-situ aux indices 0, k, 2k… comparées à tous les pas")
+    fig.suptitle("Sous-échantillonnage des statistiques in-situ · indices 0, k, 2k…")
     fig.savefig(output / "temporal_precision.svg")
     plt.close(fig)
 
@@ -380,6 +419,28 @@ def plot_extrema_comparison(summary, output, plt):
         ax.legend(loc="center left" if name == "volume" else "best", frameon=False, handlelength=3)
         fig.savefig(output / f"cpu_gpu_{name}.svg")
         plt.close(fig)
+
+    # Stack component medians. The independently timed total is in cpu_gpu_total.svg.
+    fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), layout="constrained")
+    for ax, backend, title, copy_metric, copy_label in (
+        (axes[0], "cpu", "CPU séquentiel", "prepare_seconds", "Copie du champ vers le CPU"),
+        (axes[1], "kokkos", "GPU Kokkos/CUDA", "result_seconds", "Retour du résultat et finalisation"),
+    ):
+        times = {(r["elements"], r["metric"]): r["median"] for r in summary if r["backend"] == backend}
+        sizes = sorted({size for size, _ in times})
+        compute = [times[n, "compute_seconds"] for n in sizes]
+        copies = [times[n, copy_metric] for n in sizes]
+        positions = range(len(sizes))
+        ax.bar(positions, compute, color="#2878b5", label="Calcul des extrema")
+        ax.bar(positions, copies, bottom=compute, color="#d66a14", label=copy_label)
+        ax.set_xticks(positions, sizes)
+        ax.set(title=title, xlabel="Éléments par direction N", ylabel="Temps cumulé médian par opération (s)")
+        ax.set_axisbelow(True)
+        ax.grid(axis="y", alpha=.22)
+        ax.legend(loc="upper center", bbox_to_anchor=(.5, -.18), ncol=2, frameon=False, fontsize=9)
+    fig.suptitle("Extrema · calcul et transferts par simulation")
+    fig.savefig(output / "cpu_gpu_breakdown.svg")
+    plt.close(fig)
 
 
 def compare_cpu_gpu(config, cases, help_text):

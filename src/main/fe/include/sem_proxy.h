@@ -15,13 +15,14 @@
 #include <utils.h>
 #include <vector>
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <variant>
 
 #include "sem_proxy_options.h"
 
-// Temps en secondes ; volumes en MB (1 MB = 1 000 000 octets).
+// Temps en secondes, volumes en MB (1 MB = 1 000 000 octets) ou en octets.
 struct SemProxyMetrics
 {
   double total_seconds = 0;
@@ -30,7 +31,7 @@ struct SemProxyMetrics
   double sismogram_write_seconds = 0;
   double snapshot_mb = 0;
   double sismogram_mb = 0;
-  // Mesh costs are already included in the snapshot totals.
+  // The first output requiring the full mesh includes its cost.
   double mesh_mb = 0;
   double mesh_write_seconds = 0;
   bool in_situ = false;
@@ -43,6 +44,15 @@ struct SemProxyMetrics
   double simulated_time_seconds = 0;
   int snapshot_interval = 0;
   int snapshot_count = 0;  // Time steps with a full 3D field written, across all encodings.
+  bool peak_pressure = false;
+  double peak_update_seconds = 0, peak_host_copy_seconds = 0, peak_write_seconds = 0;
+  std::uintmax_t peak_field_bytes = 0, peak_mesh_bytes = 0, peak_host_buffer_bytes = 0;
+  // Binary slices have their own totals, including the one-time slice mesh.
+  std::string slice_plane;
+  float slice_position = 0;
+  std::size_t slice_node_count = 0;
+  int slice_count = 0;
+  double slice_extraction_seconds = 0, slice_write_seconds = 0, slice_mb = 0;
   std::size_t receiver_count = 0;
   std::string extrema_backend;
   std::string execution_space;
@@ -67,7 +77,11 @@ struct SemProxyMetrics
   int rle_snapshot_count = 0;
   double rle_copy_seconds = 0, rle_encode_seconds = 0, rle_write_seconds = 0;
   double rle_snapshot_raw_mb = 0, rle_snapshot_mb = 0;
+  double rle_sismogram_prepare_seconds = 0;
   double rle_sismogram_encode_seconds = 0, rle_sismogram_write_seconds = 0;
+  // Compare pressure payloads separately from whole files (including time data).
+  std::size_t rle_sismogram_header_bytes = 0;
+  double rle_sismogram_raw_file_mb = 0;
   double rle_sismogram_raw_mb = 0, rle_sismogram_mb = 0;
 };
 
@@ -143,7 +157,10 @@ class SEMproxy
   /// @brief Compresses each receiver signal with RLE (ad-hoc mode only).
   void compressSismogramsRLE();
  private:
-  void saveMesh();
+  std::uintmax_t saveMesh();
+  void savePeakPressure(const float* values, std::size_t node_count);
+  void selectSliceNodes();
+  void saveBinarySlice(int timestep, const arrayReal& pressure);
   void saveQuantizedSnapshot(int timestep, const arrayReal& pressure);
   template <class Code>
   void writeQuantizedSnapshot(int timestep, const arrayReal& pressure);
@@ -169,6 +186,7 @@ class SEMproxy
   
   // snapshots
   bool is_snapshots_;
+  bool peak_pressure_ = false;
   bool mesh_saved_ = false;
   int snap_time_interval_;
   std::string snap_folder_;
@@ -177,14 +195,17 @@ class SEMproxy
   bool rle_adaptive_ = false;
 
   bool rle_ = false;
+  bool sismos_rle_only_ = false;
   std::string rle_folder_;
   std::vector<float> rle_buffer_;
 
   // slices
   bool is_slices_ = false;
+  bool slice_bin_ = false;
   std::string slice_plane_;
   float slice_position_ = -1;
   std::vector<int> slice_nodes_;
+  std::vector<float> slice_pressures_;
 
   // physics
   bool isElastic_;

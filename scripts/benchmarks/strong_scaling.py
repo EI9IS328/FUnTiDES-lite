@@ -11,12 +11,13 @@ from time import perf_counter
 
 from common import (check_storage, cpu_resources, environment, finish_campaign, finish_trial,
                     load_config, run_command, start_campaign, summarize, write_csv)
-from compare import command, read_run
+from compare import MARKERS, MODE_COLORS, STYLES, command, read_run
 from estimate_storage import raw_run_bytes
 
 
 KINDS = ("snapshots", "sismograms")
 MODES = ("ad-hoc", "in-situ")
+TIMERS = {"compute_seconds": "Calcul de la simulation", "workflow_seconds": "Workflow complet"}
 LIBRARY_THREADS = dict.fromkeys((
     "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "BLIS_NUM_THREADS",
     "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS",
@@ -62,11 +63,15 @@ def execute(config, kind, mode, threads, directory, receivers, analyzer):
     elapsed = perf_counter() - start
     # Reporting and metadata checks are outside the measured workflow.
     check_runtime((directory / "simulation.log").read_text(encoding="utf-8"), threads)
-    return read_run(directory, kind, mode, elapsed, size, config, interval)
+    values, stats, samples = read_run(directory, kind, mode, elapsed, size, config, interval)
+    for metric in TIMERS:
+        if values[metric] <= 0:
+            raise ValueError(f"Durée nulle pour {metric} dans {directory}")
+    return values, stats, samples
 
 
 def scaling_summary(records, *, weak=False):
-    """Report dispersion for every measurement, scaling for the complete workflow."""
+    """Compare median times against the matching one-thread run for each timer."""
     groups = {}
     for row in records:
         key = row["data"], row["mode"], row["threads"]
@@ -80,10 +85,11 @@ def scaling_summary(records, *, weak=False):
             stats = summarize(row[metric] for row in trials)
             item = {"data": kind, "mode": mode, "threads": p, "metric": metric,
                     "unit": "MB" if metric.endswith("_mb") else "s", **stats}
-            if metric == "workflow_seconds":
+            if metric in TIMERS:
+                key = kind, mode, metric
                 if p == 1:
-                    baseline[kind, mode] = stats["median"]
-                ratio = baseline[kind, mode] / stats["median"]
+                    baseline[key] = stats["median"]
+                ratio = baseline[key] / stats["median"]
                 # Weak scaling keeps the work per thread fixed.
                 item["efficiency"] = 100 * ratio / (1 if weak else p)
                 if not weak:
@@ -92,34 +98,52 @@ def scaling_summary(records, *, weak=False):
     return summary
 
 
-def plot_results(summary, output, config, plt):
+def plot_scaling(summary, output, config, plt, threads, workload, *, weak=False):
+    """Use one row per timer and the same scaling axes for both rows."""
+    scaling = "weak" if weak else "strong"
+    columns = [("median", "Temps médian (s)"), ("efficiency", "Efficacité (%)")]
+    if not weak:
+        columns.insert(1, ("speedup", "Accélération T(1) / T(p)"))
+
     for kind, title in (("snapshots", "Snapshots"), ("sismograms", "Sismogrammes")):
-        fig, axes = plt.subplots(1, 3, figsize=(15, 4.8))
-        for mode, color, style, marker in (("ad-hoc", "#2878b5", "-", "o"),
-                                            ("in-situ", "#e58525", "--", "^")):
-            rows = sorted((r for r in summary if r["metric"] == "workflow_seconds"
-                           and r["data"] == kind and r["mode"] == mode),
-                          key=lambda r: r["threads"])
-            for ax, metric in zip(axes, ("median", "speedup", "efficiency")):
-                ax.plot([r["threads"] for r in rows], [r[metric] for r in rows],
-                        color=color, linestyle=style, marker=marker, label=mode)
-        threads = config["threads"]
-        axes[1].plot(threads, threads, ":", color="gray", label="Idéal S(p) = p")
-        axes[2].axhline(100, linestyle=":", color="gray", label="Idéal : 100 %")
-        for ax, label in zip(axes, ("Temps médian du workflow (s)", "Accélération T(1) / T(p)",
-                                   "Efficacité (%)")):
-            ax.set(xlabel="Nombre de threads CPU", ylabel=label)
+        fig, axes = plt.subplots(2, len(columns), figsize=(4.5 * len(columns), 6.6),
+                                 sharex=True, layout="constrained")
+        for col, (metric, label) in enumerate(columns):
+            axes[0, col].set_title(label)
+            if metric != "median":
+                axes[1, col].sharey(axes[0, col])
+
+        for row, (timer, label) in enumerate(TIMERS.items()):
+            axes[row, 0].set_ylabel(label, weight="bold")
+            for mode in MODES:
+                values = {r["threads"]: r for r in summary if r["data"] == kind
+                          and r["mode"] == mode and r["metric"] == timer}
+                for ax, (metric, _) in zip(axes[row], columns):
+                    ax.plot(threads, [values[p][metric] for p in threads], label=mode,
+                            color=MODE_COLORS[mode], linestyle=STYLES[mode],
+                            marker=MARKERS[mode], linewidth=2)
+            if not weak:
+                axes[row, 1].plot(threads, threads, ":", color="0.4", zorder=1)
+            axes[row, -1].axhline(100, linestyle=":", color="0.4", label="Idéal", zorder=1)
+
+        for ax in axes.flat:
             ax.set_xticks(threads)
             ax.set_ylim(bottom=0)
-            ax.grid(alpha=.25)
-            ax.legend(handlelength=3)
-        cadence = (f"mêmes champs, k={config['parameters']['snap-time-interval']}"
-                   if kind == "snapshots" else "mêmes récepteurs, chaque pas")
-        fig.suptitle(f"{title} — strong scaling Kokkos/OpenMP, N={config['size']} fixe\n"
-                     f"{config['repetitions']} répétitions, médianes ; {cadence}")
-        fig.tight_layout()
-        fig.savefig(output / f"strong_scaling_{kind}.svg")
+            ax.grid(axis="y", alpha=.22)
+            ax.spines[["top", "right"]].set_visible(False)
+        for ax in axes[1]:
+            ax.set_xlabel("Threads CPU")
+        handles, labels = axes[0, -1].get_legend_handles_labels()
+        fig.legend(handles, labels, loc="lower center", ncol=3, frameon=False, handlelength=3)
+        fig.get_layout_engine().set(rect=(0, .07, 1, .93))
+        cadence = f"k = {config['parameters']['snap-time-interval']}" if kind == "snapshots" else "chaque pas"
+        fig.suptitle(f"{title} · {scaling} scaling OpenMP · {workload} · {cadence}", weight="bold")
+        fig.savefig(output / f"{scaling}_scaling_{kind}.svg")
         plt.close(fig)
+
+
+def plot_results(summary, output, config, plt):
+    plot_scaling(summary, output, config, plt, config["threads"], f"N = {config['size']} fixe")
 
 
 def run_campaign(config, info, plt):
@@ -145,8 +169,6 @@ def run_campaign(config, info, plt):
                     print(f"{kind} ; {p} threads ; essai {repeat}/{repetitions} ; {mode}", flush=True)
                     values, stats, actual_samples = execute(config, kind, mode, p, directory,
                                                            output / "receivers.txt", analyzer)
-                    if values["workflow_seconds"] <= 0:
-                        raise ValueError("Temps du workflow nul")
                     keys = ("timestep_index", "node_count") if kind == "snapshots" else ("receiver_index", "sample_count")
                     rows = stats[kind]["per_snapshot" if kind == "snapshots" else "per_receiver"]
                     signature = actual_samples, tuple(tuple(row[key] for key in keys) for row in rows)

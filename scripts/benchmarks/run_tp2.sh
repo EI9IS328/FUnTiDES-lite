@@ -8,7 +8,7 @@ fail() {
     exit 1
 }
 
-[[ $# -eq 0 ]] || fail "Ce script s'utilise sans argument : bash scripts/benchmarks/run_tp2.sh"
+[[ $# -eq 0 ]] || fail "Ce script s'utilise sans argument : bash $0"
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 PROJECT_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
@@ -29,6 +29,13 @@ clean_build() {
     rm -rf -- "$BUILD_DIR"
 }
 
+# Prefer the CREMI toolkit when installed, otherwise keep the caller's environment.
+if [[ -x /usr/local/cuda-13.0/bin/nvcc ]]; then
+    export CUDA_HOME=/usr/local/cuda-13.0
+    export PATH="$CUDA_HOME/bin:$PATH"
+    export LD_LIBRARY_PATH="$CUDA_HOME/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 # Check dependencies and cleanup targets before changing any generated files.
 for program in cmake make c++ python3 nvcc nvidia-smi; do
     command -v "$program" >/dev/null || fail "Commande manquante : $program"
@@ -39,7 +46,7 @@ done
 check_directory "$BUILD_DIR"
 check_directory "$RESULTS_DIR"
 CMAKE_HELP=$(cmake --help)
-[[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour changer de compilateur dans build/."
+[[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour reconfigurer build/ avec CUDA."
 GPU_NAMES=$(nvidia-smi --query-gpu=name --format=csv,noheader)
 [[ -n "$GPU_NAMES" ]] || fail "Aucun GPU NVIDIA détecté pour la campagne complète."
 [[ ${CUDA_VISIBLE_DEVICES-unset} != "" && ${CUDA_VISIBLE_DEVICES-unset} != "-1" ]] || \
@@ -51,68 +58,89 @@ export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
 export KOKKOS_NUM_THREADS="$OMP_NUM_THREADS"
 export OMP_THREAD_LIMIT="$OMP_NUM_THREADS"
 export OMP_DYNAMIC=FALSE
-export OMP_PROC_BIND="${OMP_PROC_BIND:-spread}"
+# Importing Matplotlib can pin the Python driver and all its children to one core.
+# Scaling drivers set spread/cores explicitly for each simulation.
+CUDA_OMP_PROC_BIND="${OMP_PROC_BIND:-spread}"
+export OMP_PROC_BIND=false
 export OMP_PLACES="${OMP_PLACES:-cores}"
 export OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1
 export VECLIB_MAXIMUM_THREADS=1 NUMEXPR_NUM_THREADS=1
 
-python3 -B - "$PROJECT_ROOT" <<'PY'
+standalone=true
+[[ ${BASH_SOURCE[0]} == "$0" ]] || standalone=false
+python3 -B - "$PROJECT_ROOT" "$standalone" <<'PY'
 from pathlib import Path
 import os
 import sys
 
 try:
-    import numpy
-    import matplotlib
     root = Path(sys.argv[1])
     sys.path.insert(0, str(root / "scripts/benchmarks"))
     from common import check_storage, cpu_resources, load_config
-    from estimate_tp2_storage import estimate_all
+    resources = cpu_resources()
+    cpus = resources["affinity_cpus"]
+    cores = resources["physical_cores"]
+    print(f"CPU : {resources['cpu_model'] or 'inconnu'}", flush=True)
+    print(f"CPU logiques accessibles : {len(cpus)} | Cœurs physiques : {cores or 'inconnus'}", flush=True)
+    import numpy
+    import matplotlib
+    if hasattr(os, "sched_getaffinity") and sorted(os.sched_getaffinity(0)) != cpus:
+        raise ValueError("Affinité CPU modifiée pendant les imports Python. "
+                         "Les simulations risquent de partager les mêmes cœurs.")
     folder = root / "scripts/benchmarks"
     config = load_config(folder / "config.json", check_executable=False)
     if Path(config["executable"]) != root / "build/bin/semproxy":
         raise ValueError("config.json doit utiliser ../../build/bin/semproxy")
-    peak = max(row["peak_bytes"] for row in estimate_all(folder))
-    work = check_storage(config, peak)
-    print(f"Pic brut nominal {peak/1e9:.3f} GB dans {work}, contrôle avant chaque essai.", flush=True)
-    resources = cpu_resources()
-    limit = resources["physical_cores"] or len(resources["affinity_cpus"])
+    load_config(folder / "compare_config.json", "compare", check_executable=False)
+    if sys.argv[2] == "true":
+        from estimate_tp2_storage import estimate_all
+        peak = max(row["peak_bytes"] for row in estimate_all(folder))
+        work = check_storage(config, peak)
+        print(f"Pic brut nominal {peak/1e9:.3f} GB dans {work}, contrôle avant chaque essai.", flush=True)
+    limit = cores or len(cpus)
     requested = int(os.environ["OMP_NUM_THREADS"])
     if requested <= 0:
         raise ValueError("OMP_NUM_THREADS doit être positif")
     strong = load_config(folder / "strong_scaling_config.json", "strong", check_executable=False)
     weak = load_config(folder / "weak_scaling_config.json", "weak", check_executable=False)
-    requested = max(requested, max(strong["threads"]), max(c["threads"] for c in weak["cases"]))
+    weak_threads = [c["threads"] for c in weak["cases"]]
+    print(f"Threads OpenMP demandés : strong {strong['threads']} | weak {weak_threads}", flush=True)
+    requested = max(requested, max(strong["threads"]), max(weak_threads))
     if requested > limit:
-        raise ValueError(f"{requested} threads demandés, seulement {limit} cœurs disponibles détectés")
+        raise ValueError(f"{requested} threads demandés, capacité CPU détectée : {limit}")
 except (ImportError, OSError, ValueError, KeyError, TypeError) as error:
     sys.exit(f"Prérequis non satisfaits : {error}")
 print("Prérequis Python, configurations et ressources CPU : OK", flush=True)
 PY
 
 build_backend() {
-    local backend="$1" compiler expected
-    local cuda=OFF
+    local backend="$1" expected=OpenMP cuda=OFF
     local -a configure_args=()
-    compiler=$(command -v c++)
-    expected=OpenMP
     if [[ "$backend" == cuda ]]; then
+        # Both CPU scaling campaigns are done. Restore the original CUDA host policy.
+        export OMP_PROC_BIND="$CUDA_OMP_PROC_BIND"
         cuda=ON
-        compiler="$NVCC_WRAPPER"
         expected=Cuda
-        # Reset compiler/cache metadata while keeping the same build directory.
+        # Clear the OpenMP cache and let Kokkos select its CUDA compiler launcher.
         configure_args+=(--fresh)
+    else
+        configure_args+=("-DCMAKE_CXX_COMPILER=$(command -v c++)")
     fi
     printf 'Compilation Release/Kokkos/%s\n' "$expected"
     cmake "${configure_args[@]}" -S "$PROJECT_ROOT" -B "$BUILD_DIR" -G "Unix Makefiles" \
         -DCMAKE_BUILD_TYPE=Release -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF \
-        -DENABLE_CUDA="$cuda" -DCOMPILE_SEM=ON -DCMAKE_CXX_COMPILER="$compiler"
+        -DENABLE_CUDA="$cuda" -DCOMPILE_SEM=ON
     cmake --build "$BUILD_DIR" --target semproxy --parallel 4
     local help_text
     help_text=$("$BUILD_DIR/bin/semproxy" --kokkos-num-threads=1 --help)
     [[ $'\n'"$help_text"$'\n' == *$'\n'"Kokkos execution space: $expected"$'\n'* ]] || \
         fail "Le backend compilé ne correspond pas à $expected."
 }
+
+# run_all.sh sources the setup and build functions, then chooses its own sequence.
+if [[ $standalone == false ]]; then
+    return 0
+fi
 
 # Each foreground command checks its reports and releases its own workspace.
 # With errexit an incomplete campaign stops the sequence before the next one.

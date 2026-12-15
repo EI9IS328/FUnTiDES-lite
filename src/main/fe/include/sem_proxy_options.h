@@ -32,15 +32,18 @@ class SemProxyOptions
   bool isElastic = false;
   // snapshots
   bool is_snapshots_ = false;
+  bool peak_pressure = false;
   int snap_time_interval_ = 50;
   std::string snap_folder_ = ".";
-   bool is_slices_ = false;
+  bool is_slices_ = false;
+  bool slice_bin_ = false;
   std::string slice_plane_ = "xy";
   float slice_position_ = -1;
   std::string recepteur_file_ = "";
   int quantize_bits = 0;
   bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
   bool rle = false;
+  bool sismos_rle_only = false;
   std::string rle_folder = "rle";
   
   void validate() const
@@ -72,10 +75,22 @@ class SemProxyOptions
       throw std::runtime_error("quantize-bits requires snapshot output");
     if (rle_adaptive && (quantize_bits == 0 || !rle))
       throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
-    if ((is_snapshots_ || mode == "in-situ" || rle || quantize_bits != 0) &&
+    if (sismos_rle_only && (mode != "ad-hoc" || outputs == "snapshots"))
+      throw std::runtime_error("sismos-rle-only requires ad-hoc sismogram output");
+    if (sismos_rle_only && rle_folder.empty())
+      throw std::runtime_error("sismos-rle-only requires a non-empty rle-folder");
+    if (slice_bin_ && outputs == "sismograms")
+      throw std::runtime_error("slice-bin requires snapshot output");
+    if (peak_pressure && outputs == "sismograms")
+      throw std::runtime_error("peak-pressure requires snapshot output");
+    const bool slices = is_slices_ || slice_bin_;
+    if (slices && slice_plane_ != "xy" && slice_plane_ != "xz" && slice_plane_ != "yz")
+      throw std::runtime_error("slice-plane must be xy, xz or yz");
+    if ((is_snapshots_ || slices || mode == "in-situ" || rle || quantize_bits != 0) &&
         snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
-    if (((mode == "ad-hoc" && is_snapshots_) || quantize_bits != 0) && snap_folder_.empty())
+    if (((mode == "ad-hoc" && is_snapshots_) || slices || peak_pressure || quantize_bits != 0)
+        && snap_folder_.empty())
       throw std::runtime_error("snapshot folder must not be empty");
   }
 
@@ -125,12 +140,16 @@ class SemProxyOptions
         "is-elastic", "Elastic simulation", cxxopts::value<bool>(o.isElastic))(
         "is-snapshots", "Save pressure snapshots in ad-hoc mode",
         cxxopts::value<bool>(o.is_snapshots_))(
+        "peak-pressure", "Save the maximum absolute pressure at each node over all time steps",
+        cxxopts::value<bool>(o.peak_pressure))(
         "snap-time-interval", "Steps between snapshot writes (ad-hoc) or field analyses (in-situ)",
         cxxopts::value<int>(o.snap_time_interval_))(
-        "snap-folder", "Directory for snapshot files",
+        "snap-folder", "Directory for snapshots, slices and the peak pressure map",
         cxxopts::value<std::string>(o.snap_folder_))(        
-        "is-slices", "Save 2D slices instead of full snapshots",
+        "is-slices", "Save 2D pressure slices as PPM images",
         cxxopts::value<bool>(o.is_slices_))(
+        "slice-bin", "Save the slice mesh once and binary float32 pressures at each output",
+        cxxopts::value<bool>(o.slice_bin_))(
         "slice-plane", "Slice plane: xy | xz | yz",
         cxxopts::value<std::string>(o.slice_plane_))(
         "slice-position", "Plane position (negative: domain middle)",
@@ -145,6 +164,9 @@ class SemProxyOptions
         "rle", "Compress snapshots (every snap-time-interval steps) and "
         "sismograms with RLE",
         cxxopts::value<bool>(o.rle))(
+        "sismos-rle-only", "Write standalone sismos.rle instead of sismos.bin "
+        "in ad-hoc mode, without changing snapshot compression",
+        cxxopts::value<bool>(o.sismos_rle_only))(
         "rle-folder", "Output folder for RLE files and ratios",
         cxxopts::value<std::string>(o.rle_folder));
   }

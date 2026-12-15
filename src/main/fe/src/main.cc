@@ -94,12 +94,31 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << ", \"write_seconds\": " << metrics.rle_write_seconds
            << ", \"snapshot_raw_mb\": " << metrics.rle_snapshot_raw_mb
            << ", \"snapshot_mb\": " << metrics.rle_snapshot_mb
+           << ", \"sismogram_prepare_seconds\": "
+           << metrics.rle_sismogram_prepare_seconds
            << ", \"sismogram_encode_seconds\": "
            << metrics.rle_sismogram_encode_seconds
            << ", \"sismogram_write_seconds\": "
            << metrics.rle_sismogram_write_seconds
+           << ", \"sismogram_header_bytes\": " << metrics.rle_sismogram_header_bytes
+           << ", \"sismogram_raw_file_mb\": " << metrics.rle_sismogram_raw_file_mb
            << ", \"sismogram_raw_mb\": " << metrics.rle_sismogram_raw_mb
            << ", \"sismogram_mb\": " << metrics.rle_sismogram_mb << "}";
+  if (metrics.peak_pressure)
+    output << ",\n  \"peak_pressure\": {\"update_seconds\": " << metrics.peak_update_seconds
+           << ", \"host_copy_seconds\": " << metrics.peak_host_copy_seconds
+           << ", \"write_seconds\": " << metrics.peak_write_seconds
+           << ", \"field_bytes\": " << metrics.peak_field_bytes
+           << ", \"host_buffer_bytes\": " << metrics.peak_host_buffer_bytes
+           << ", \"mesh_bytes\": " << metrics.peak_mesh_bytes << '}';
+  if (metrics.slice_count)
+    output << ",\n  \"binary_slices\": {\"plane\": \"" << metrics.slice_plane
+           << "\", \"position\": " << metrics.slice_position
+           << ", \"node_count\": " << metrics.slice_node_count
+           << ", \"slice_count\": " << metrics.slice_count
+           << ", \"extraction_seconds\": " << metrics.slice_extraction_seconds
+           << ", \"write_seconds\": " << metrics.slice_write_seconds
+           << ", \"size_mb\": " << metrics.slice_mb << "}";
   if (metrics.quantize_bits != 0)
     output << ",\n  \"quantization\": {\"bits\": " << metrics.quantize_bits
            << ", \"rle\": " << (metrics.quantized_rle ? "true" : "false")

@@ -3,8 +3,9 @@
 python3 scripts/benchmarks/scalability_model.py benchmarks/results/tp1-ad-hoc
 
 TP1 includes receivers. The complementary runs isolate snapshots. Compare growth
-within each series, not absolute times across the two workloads. Power laws are
-guides anchored at L. Extrapolation assumes the L processing and output rates
+within each series, not absolute times across the two workloads. Fit log-log
+slopes to one median per size, independently of the theoretical guides anchored
+at L. Extrapolation assumes the L processing and output rates
 remain constant, without modelling distributed communication or memory limits.
 """
 
@@ -14,9 +15,9 @@ from ctypes import c_float
 import json
 import math
 from pathlib import Path
-from statistics import median
+from statistics import fmean, median
 
-from common import (CASES, check_storage, environment, finish_campaign, finish_trial,
+from common import (check_storage, environment, finish_campaign, finish_trial,
                     get_sizes, load_config, run_command, start_campaign, summarize, write_csv)
 from compare import command
 from estimate_storage import sample_count, snapshot_storage_bytes
@@ -33,19 +34,21 @@ def read_json(path):
 
 
 def tp1_reference(folder, config, info):
-    """Use only the three reference meshes, from one explicitly selected TP1 run."""
+    """Require the same complete mesh sweep from one selected TP1 campaign."""
     original = read_json(folder / "config.json")
     machine = read_json(folder / "environment.json")
     for key in ("parameters", "sizes", "repetitions"):
         if original[key] != config[key]:
             raise ValueError(f"Configuration TP1 différente pour {key}")
+    if get_sizes(original) != get_sizes(config):
+        raise ValueError("Tailles intermédiaires différentes entre TP1 et TP2")
     for key in ("machine", "execution_space", "gpu", "CUDA_VISIBLE_DEVICES", "OMP_NUM_THREADS", "build"):
         if machine.get(key) != info.get(key):
             raise ValueError(f"Environnement TP1 différent pour {key}")
     with (folder / "runs.csv").open(newline="", encoding="utf-8") as source:
         rows = list(csv.DictReader(source))
     results = {}
-    for case, n in get_sizes(config, CASES):
+    for case, n in get_sizes(config):
         trials = [r for r in rows if r["size"] == case and int(r["elements"]) == n]
         if sorted(int(r["repeat"]) for r in trials) != list(range(1, config["repetitions"] + 1)):
             raise ValueError(f"Répétitions TP1 incomplètes pour {case}")
@@ -62,7 +65,7 @@ def plan(config):
         raise ValueError("Le modèle CFL est établi pour le SEM d'ordre 2")
     k = params["snap-time-interval"]
     period = k * params["dt"]
-    for case, n in get_sizes(config, CASES):
+    for case, n in get_sizes(config):
         dt = DT_FACTOR / n
         # Same spacing, wave speed and safety factor as the Cartesian solver.
         spacing = min(params[key] for key in ("lx", "ly", "lz")) / (2 * n)
@@ -133,6 +136,37 @@ def summarize_runs(records):
     return summary
 
 
+def fit_power_law(sizes, values):
+    """Least squares for log(y) = alpha * log(N) + b, with equal weight per mesh."""
+    if (len(sizes) != len(values) or len(set(sizes)) < 2 or
+            any(v <= 0 or not math.isfinite(v) for series in (sizes, values) for v in series)):
+        raise ValueError("Régression log-log : tailles distinctes et valeurs positives finies requises")
+    x, y = list(map(math.log, sizes)), list(map(math.log, values))
+    x_mean, y_mean = fmean(x), fmean(y)
+    dx = [v - x_mean for v in x]
+    dy = [v - y_mean for v in y]
+    alpha = math.fsum(a * b for a, b in zip(dx, dy)) / math.fsum(a * a for a in dx)
+    residual = math.fsum((b - alpha * a)**2 for a, b in zip(dx, dy))
+    variation = math.fsum(b * b for b in dy)
+    # R² is undefined if all observations have the same value.
+    return alpha, 1 - residual / variation if variation else None
+
+
+def scaling_exponents(baseline, medians):
+    ns = sorted(baseline)
+    for metric, policy, theory in (
+        ("snapshot_bytes", "fixed_steps", 3),
+        ("compute_seconds", "tp1_fixed_dt", 3),
+        ("compute_seconds", "fixed_steps", 4),
+        ("total_bytes", "fixed_steps", 4),
+        ("total_bytes", "fixed_time", 3),
+    ):
+        values = [baseline[n] if policy == "tp1_fixed_dt" else medians[n, policy, metric] for n in ns]
+        alpha, r2 = fit_power_law(ns, values)
+        yield dict(metric=metric, policy=policy, theoretical_exponent=theory,
+                   measured_exponent=alpha, r2_log_log=r2, points=len(ns), n_min=ns[0], n_max=ns[-1])
+
+
 def extrapolate(config, large, times):
     """Equivalent cubic mesh. An ideal physical clock can fall between two steps."""
     n = (TARGET_NODES ** (1 / 3) - 1) / 2
@@ -160,7 +194,7 @@ def extrapolate(config, large, times):
                    estimated_write_seconds=12 * TARGET_NODES / mesh_rate + 4 * TARGET_NODES * count / field_rate)
 
 
-def plot(config, results, times, baseline, figures, plt):
+def plot(config, results, times, baseline, exponents, figures, plt):
     import matplotlib.ticker as ticker
 
     ns = sorted(baseline)
@@ -168,9 +202,10 @@ def plot(config, results, times, baseline, figures, plt):
     k = params["snap-time-interval"]
     period_ms = 1000 * k * params["dt"]
     series = {policy: [results[n, policy] for n in ns] for policy in POLICIES}
+    alpha = {(r["metric"], r["policy"]): r["measured_exponent"] for r in exponents}
 
     def panel(title, ylabel):
-        fig, ax = plt.subplots(figsize=(7.4, 4.6), layout="constrained")
+        fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
         fig.suptitle(title, fontsize=15, weight="bold")
         ax.set(xlabel="Éléments par direction (N)", ylabel=ylabel)
         ax.set(xscale="log", yscale="log")
@@ -184,17 +219,22 @@ def plot(config, results, times, baseline, figures, plt):
 
     def save(fig, ax, name):
         ax.legend(frameon=False, loc="lower center", bbox_to_anchor=(.5, 1),
-                  fontsize=10, ncol=4, columnspacing=1.4, handletextpad=.5)
+                  fontsize=10, ncol=2, columnspacing=1.4, handletextpad=.5)
         fig.savefig(figures / name)
         plt.close(fig)
 
-    fig, ax = panel("Temps de calcul", "Médiane (s)")
-    for values, color, marker, label, power in (
-        ([baseline[n] for n in ns], TEAL, "D", "Δt fixe · TP1", 3),
-        ([times[n, "fixed_steps", "compute_seconds"] for n in ns], BLUE, "o", "Δt ∝ 1/N · TP2", 4),
+    fig, ax = panel("Temps de calcul selon le maillage", "Temps médian (s)")
+    for policy, values, color, marker, label, power in (
+        ("tp1_fixed_dt", [baseline[n] for n in ns], TEAL, "D", "Δt fixe · TP1", 3),
+        ("fixed_steps", [times[n, "fixed_steps", "compute_seconds"] for n in ns],
+         BLUE, "o", "Δt ∝ 1/N · TP2", 4),
     ):
-        ax.scatter(ns, values, s=60, color=color, marker=marker, label=label, zorder=3)
-        ax.plot(ns, [values[-1] * (n / ns[-1]) ** power for n in ns],
+        slope = alpha["compute_seconds", policy]
+        ax.scatter(ns, values, s=48, color=color, marker=marker,
+                   label=f"{label} · α = {slope:.2f}", zorder=3)
+        large = config["sizes"]["L"]
+        anchor = values[ns.index(large)]
+        ax.plot(ns, [anchor * (n / large) ** power for n in ns],
                 "--", color=color, label="Modèle N³" if power == 3 else "Modèle N⁴")
     save(fig, ax, "computational_scaling.svg")
 
@@ -205,23 +245,28 @@ def plot(config, results, times, baseline, figures, plt):
     ):
         rows = series[policy]
         ax.plot(ns, [r["predicted_bytes"] / 1e6 for r in rows], "--", color=color)
-        ax.scatter(ns, [r["total_bytes"] / 1e6 for r in rows], s=55, marker=marker,
-                   color=color, label=label, zorder=3)
+        slope = alpha["total_bytes", policy]
+        ax.scatter(ns, [r["total_bytes"] / 1e6 for r in rows], s=52, marker=marker,
+                   facecolors="none" if policy == "fixed_time" else color, edgecolors=color,
+                   label=f"{label} · α = {slope:.2f}", zorder=3)
     ax.plot([], [], "--", color="#616D81", label="Modèle")
     save(fig, ax, "output_frequency.svg")
 
-    fig, axes = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
+    fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
     rows = series["fixed_steps"]
     grid = [ns[0] + i * (ns[-1] - ns[0]) / 100 for i in range(101)]
     axes[0].plot(grid, [1000 * DT_FACTOR / n for n in grid], color=BLUE, linewidth=2)
     axes[0].scatter(ns, [1000 * r["dt_seconds"] for r in rows], color=BLUE, label="Δt utilisé")
     axes[0].plot(grid, [1000 * rows[0]["cfl_limit_seconds"] * ns[0] / n for n in grid],
                  "--", color="#616D81", label="Limite CFL du code")
-    axes[0].legend(frameon=False, fontsize=10)
-    axes[1].plot(ns, [r["sample_count"] for r in rows], "o-", color=BLUE, linewidth=2)
+    axes[0].axhline(1000 * params["dt"], color=TEAL, linestyle=":", label="Δt fixe · TP1")
+    axes[1].plot(ns, [r["sample_count"] for r in rows], "o-", color=BLUE, linewidth=2,
+                 label="Δt ∝ 1/N · TP2")
+    axes[1].axhline(sample_count(params), color=TEAL, linestyle=":", label="Δt fixe · TP1")
     for ax, label in zip(axes, ("Pas de temps (ms)", "Nombre de pas")):
         ax.set(xlabel="Éléments par direction (N)", ylabel=label)
         ax.set_xticks(ns)
+        ax.legend(frameon=False, fontsize=10)
         ax.grid(axis="y", color="#DAE1EA", linewidth=.8)
         ax.spines[["top", "right"]].set_visible(False)
         ax.margins(x=.08, y=.12)
@@ -242,7 +287,9 @@ def run(config, tp1, plt):
                 dt_factor=DT_FACTOR, reference_size="L", target_nodes=TARGET_NODES,
                 extrapolation="Débits du cas L supposés constants, hors communications et limites mémoire.")
     peak = max(t["predicted_bytes"] for t in trials)
-    print(f"{len(trials)*repeats} simulations, pic brut prévu {peak / 1e9:.3f} Go.", flush=True)
+    written = repeats * sum(t["predicted_bytes"] for t in trials)
+    print(f"{len(trials)*repeats} simulations, {written / 1e9:.3f} Go d'écritures cumulées, "
+          f"pic brut prévu {peak / 1e9:.3f} Go.", flush=True)
     output, work = start_campaign("scalability-model", {**config, "scalability_trials": trials}, peak, info)
     records = []
     for index in range(0, len(trials), 2):
@@ -259,10 +306,12 @@ def run(config, tp1, plt):
     summary = summarize_runs(records)
     write_csv(output / "summary.csv", summary)
     times = {(r["elements"], r["policy"], r["metric"]): r["median"] for r in summary}
+    exponents = list(scaling_exponents(baseline, times))
+    write_csv(output / "scaling_exponents.csv", exponents)
     results = {(r["elements"], r["policy"]): r for r in records}
     large = {p: results[config["sizes"]["L"], p] for p in POLICIES}
     write_csv(output / "extrapolation.csv", list(extrapolate(config, large, times)))
-    plot(config, results, times, baseline, output / "figures", plt)
+    plot(config, results, times, baseline, exponents, output / "figures", plt)
     finish_campaign(output, work, len(trials) * repeats)
     print(f"Résultats dans {output}")
 
