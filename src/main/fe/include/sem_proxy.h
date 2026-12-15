@@ -170,6 +170,7 @@ class SEMproxy
   bool mesh_saved_ = false;
   int snap_time_interval_;
   std::string snap_folder_;
+  std::vector<float> snapshot_buffer_;
   int quantize_bits_ = 0;
 
   bool rle_ = false;

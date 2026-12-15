@@ -859,12 +859,23 @@ void SEMproxy::saveSnapshot(int timestep)
   if (!output)
     throw std::runtime_error("Cannot open snapshot file: " + path.string());
 
-  for (int node = 0; node < m_mesh->getNumberOfNodes(); ++node)
-    {
-      const float pressure = pnGlobal(node, i1);
-      output.write(reinterpret_cast<const char*>(&pressure), sizeof(pressure));
-    }
-  
+  const int nodeCount = m_mesh->getNumberOfNodes();
+  const float* pressures = nullptr;
+#ifdef USE_KOKKOS
+  // A unit node stride makes the current time column directly writable (LayoutLeft).
+  if (pnGlobal.stride_0() == 1)
+    pressures = &pnGlobal(0, i1);
+#endif
+  if (!pressures)
+  {
+    // Pack Vector rows or interleaved time columns in mesh.bin node order.
+    snapshot_buffer_.resize(nodeCount);
+    for (int node = 0; node < nodeCount; ++node)
+      snapshot_buffer_[node] = pnGlobal(node, i1);
+    pressures = snapshot_buffer_.data();
+  }
+  output.write(reinterpret_cast<const char*>(pressures), nodeCount * sizeof(float));
+
   output.close();
   if (!output)
     throw std::runtime_error("Cannot write snapshot file: " + path.string());
