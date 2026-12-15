@@ -5,6 +5,7 @@
 #include <fstream>
 #include <string>
 #include <vector>
+#include <algorithm>
 
 struct RGB { uint8_t r, g, b; };
 
@@ -30,7 +31,44 @@ inline RGB coolwarm(float t)
   return {uint8_t(r * 255), uint8_t(g * 255), uint8_t(b * 255)};
 }
 
-// Écrit une image PPM P6 depuis les nœuds d'une slice
+namespace ppm_detail {
+
+// Sorted, de-duplicated coordinates (the nodes of a Cartesian slice lie on a grid).
+inline std::vector<float> uniqueSorted(std::vector<float> x, float tol)
+{
+  std::sort(x.begin(), x.end());
+  std::vector<float> out;
+  for (float c : x)
+    if (out.empty() || c - out.back() > tol) out.push_back(c);
+  return out;
+}
+
+// Index of the grid line closest to c.
+inline int nearestIndex(const std::vector<float>& axis, float c)
+{
+  auto it = std::lower_bound(axis.begin(), axis.end(), c);
+  if (it == axis.begin()) return 0;
+  if (it == axis.end()) return int(axis.size()) - 1;
+  return (c - *(it - 1) <= *it - c) ? int(it - axis.begin()) - 1 : int(it - axis.begin());
+}
+
+// Cell [i, i+1] containing c and the position t in [0,1] inside it.
+inline void bracket(const std::vector<float>& axis, float c, int& i, float& t)
+{
+  const int last = int(axis.size()) - 2;
+  i = int(std::upper_bound(axis.begin(), axis.end(), c) - axis.begin()) - 1;
+  i = std::min(std::max(i, 0), last);
+  t = (c - axis[i]) / (axis[i + 1] - axis[i]);
+  t = std::min(std::max(t, 0.f), 1.f);
+}
+
+}  // namespace ppm_detail
+
+// Writes a PPM (P6) image of a 2D slice. Nodes are assumed to form a regular
+// Cartesian grid (u,v). Each pixel is bilinearly interpolated from the four
+// surrounding nodes; a grid lookup replaces the former search over all nodes,
+// so the cost is O(pixels + nodes) instead of O(pixels * nodes).
+// If the nodes do not form a full grid, the nearest node is used (slow path).
 inline void writeSlicePPM(const std::string& path,
                           const std::vector<SliceNode>& nodes,
                           int width, int height)
@@ -39,26 +77,51 @@ inline void writeSlicePPM(const std::string& path,
   float vmin = nodes[0].v, vmax = vmin;
   float pmin = nodes[0].pressure, pmax = pmin;
   for (const auto& n : nodes) {
-    if (n.u < umin) umin = n.u; if (n.u > umax) umax = n.u;
-    if (n.v < vmin) vmin = n.v; if (n.v > vmax) vmax = n.v;
-    if (n.pressure < pmin) pmin = n.pressure;
-    if (n.pressure > pmax) pmax = n.pressure;
+    umin = std::min(umin, n.u); umax = std::max(umax, n.u);
+    vmin = std::min(vmin, n.v); vmax = std::max(vmax, n.v);
+    pmin = std::min(pmin, n.pressure); pmax = std::max(pmax, n.pressure);
   }
-  float du = umax - umin, dv = vmax - vmin;
+  const float du = umax - umin, dv = vmax - vmin;
   float maxAbs = std::max(std::abs(pmin), std::abs(pmax));
   if (maxAbs == 0.f) maxAbs = 1.f;
 
-  std::vector<RGB> image(width * height);
+  // Grid lines along each axis and pressure stored per grid point.
+  std::vector<float> us, vs;
+  {
+    std::vector<float> u, v;
+    for (const auto& n : nodes) { u.push_back(n.u); v.push_back(n.v); }
+    us = ppm_detail::uniqueSorted(u, 1e-5f * du);
+    vs = ppm_detail::uniqueSorted(v, 1e-5f * dv);
+  }
+  const int nu = int(us.size()), nv = int(vs.size());
+  const bool isGrid = nu >= 2 && nv >= 2 && size_t(nu) * nv == nodes.size();
+  std::vector<float> grid(size_t(nu) * nv, 0.f);
+  if (isGrid)
+    for (const auto& n : nodes)
+      grid[size_t(ppm_detail::nearestIndex(vs, n.v)) * nu +
+           ppm_detail::nearestIndex(us, n.u)] = n.pressure;
+
+  std::vector<RGB> image(size_t(width) * height);
   for (int row = 0; row < height; ++row) {
-    float vp = vmax - (row + 0.5f) * dv / height;
+    const float vp = vmax - (row + 0.5f) * dv / height;
     for (int col = 0; col < width; ++col) {
-      float up = umin + (col + 0.5f) * du / width;
-      float best_d2 = 1e30f, best_p = 0.f;
-      for (const auto& n : nodes) {
-        float d2 = (n.u - up) * (n.u - up) + (n.v - vp) * (n.v - vp);
-        if (d2 < best_d2) { best_d2 = d2; best_p = n.pressure; }
+      const float up = umin + (col + 0.5f) * du / width;
+      float p = 0.f;
+      if (isGrid) {
+        int i, j; float tu, tv;
+        ppm_detail::bracket(us, up, i, tu);
+        ppm_detail::bracket(vs, vp, j, tv);
+        const float p00 = grid[size_t(j) * nu + i],     p10 = grid[size_t(j) * nu + i + 1];
+        const float p01 = grid[size_t(j + 1) * nu + i], p11 = grid[size_t(j + 1) * nu + i + 1];
+        p = (1 - tv) * ((1 - tu) * p00 + tu * p10) + tv * ((1 - tu) * p01 + tu * p11);
+      } else {
+        float best = 1e30f;
+        for (const auto& n : nodes) {
+          const float d2 = (n.u - up) * (n.u - up) + (n.v - vp) * (n.v - vp);
+          if (d2 < best) { best = d2; p = n.pressure; }
+        }
       }
-      image[row * width + col] = coolwarm((best_p + maxAbs) / (2.f * maxAbs));
+      image[size_t(row) * width + col] = coolwarm((p + maxAbs) / (2.f * maxAbs));
     }
   }
 
