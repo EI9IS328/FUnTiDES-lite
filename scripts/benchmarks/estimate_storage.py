@@ -1,9 +1,11 @@
-"""Estimate raw binary storage for compare.py, without running simulations."""
+"""Estimate raw binary storage for TP1 and TP2 without running simulations."""
 
 import argparse
-import json
+from ctypes import c_float
 import math
 from pathlib import Path
+
+from common import get_sizes, load_config
 
 
 def positive_integer(value, name):
@@ -29,78 +31,68 @@ def snapshot_storage_bytes(nodes, snapshots):
     return nodes * (12 + 4 * snapshots) if snapshots else 0
 
 
-def estimate(config_path, cases, data):
-    # Do not import compare.py: estimation must also work before compilation.
-    config = json.loads(config_path.read_text(encoding="utf-8"))
+def sample_count(params):
+    """sem_proxy.cc divides two floats, then truncates the float result to int."""
+    dt = c_float(params["dt"]).value
+    duration = c_float(params["timemax"]).value
+    if not (0 < dt <= duration < math.inf):
+        raise ValueError("dt ou timemax hors plage float32")
+    steps = c_float(duration / dt).value
+    if steps >= 2**31:
+        raise ValueError("Trop de pas pour le compteur entier du solveur")
+    return int(steps)
+
+
+def raw_run_bytes(config, size, kind, interval, *, extra_step=False):
+    """Bytes simultaneously needed for a single ad-hoc trial."""
     params = config["parameters"]
-    order = positive_integer(params["order"], "order")
-    repetitions = positive_integer(config["repetitions"], "repetitions")
-    cadence = positive_integer(params["snap-time-interval"], "snap-time-interval")
-    intervals = config["precision_intervals"]
-    if not isinstance(intervals, list) or not intervals:
-        raise ValueError("precision_intervals doit être une liste non vide")
-    for interval in intervals:
-        positive_integer(interval, "Intervalle de précision")
-    if len(set(intervals)) != len(intervals) or 1 not in intervals or cadence not in intervals:
-        raise ValueError("Intervalles distincts requis, avec 1 et snap-time-interval")
-    for name in ("dt", "timemax"):
-        value = params[name]
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ValueError(f"{name} doit être positif et fini")
-    steps = int(params["timemax"] / params["dt"])
-    if steps < 1:
-        raise ValueError("La simulation doit contenir au moins un pas")
+    steps = sample_count(params) + int(extra_step)
+    total = 0
+    if kind in ("snapshots", "both"):
+        dims = (size,) * 3 if isinstance(size, int) else size
+        nodes = math.prod(params["order"] * n + 1 for n in dims)
+        total += snapshot_storage_bytes(nodes, len(range(0, steps, interval)))
+    if kind in ("sismograms", "both"):
+        total += 8 + 4 * steps * (count_receivers(Path(config["receivers"])) + 1)
+    return total
 
-    # Steps 0, k, 2k, ... are saved: ceil(T/k) snapshots, not floor(T/k).
-    def count_snapshots(interval):
-        return (steps + interval - 1) // interval
 
-    snapshots_per_size = 0
-    meshes_per_size = 0
-    if "snapshots" in data:
-        # Ad-hoc timing trials + one precision run per other k. The first
-        # timing trial is reused at cadence. In-situ writes no raw fields.
-        snapshots_per_size = repetitions * count_snapshots(cadence) + sum(
-            count_snapshots(interval) for interval in intervals if interval != cadence
-        )
-        meshes_per_size = repetitions + sum(interval != cadence for interval in intervals)
-    receivers = 0
-    if "sismograms" in data:
-        receivers = count_receivers((config_path.parent / config["receivers"]).resolve())
-
+def estimate(config_path, cases, data):
+    """Only timed ad-hoc trials write binaries. TP1 writes both outputs together."""
+    tp1 = config_path.name == "config.json"
+    config = load_config(config_path, None if tp1 else "compare", check_executable=False)
+    params = config["parameters"]
+    steps = sample_count(params)
+    cadence = params["snap-time-interval"]
+    repetitions = config["repetitions"]
+    receivers = count_receivers(Path(config["receivers"])) if "sismograms" in data else 0
     rows = []
-    for case in ("S", "M", "L"):
-        if case not in cases:
-            continue
-        sizes = config["sizes"][case]
-        if not isinstance(sizes, list) or not sizes:
-            raise ValueError(f"sizes.{case} doit être une liste non vide")
-        for size in sizes:
-            positive_integer(size, f"sizes.{case}")
-            nodes = (order * size + 1) ** 3
-            snapshot_bytes = 4 * nodes
-            mesh_bytes = 12 * nodes * meshes_per_size
-            # Signal file: two int32 counts, then T rows of time + R pressures.
-            signal_bytes = repetitions * (8 + 4 * steps * (receivers + 1)) if receivers else 0
-            rows.append({
-                "case": case, "size": size, "nodes": nodes,
-                "snapshot_bytes": snapshot_bytes, "snapshot_count": snapshots_per_size,
-                "mesh_bytes": mesh_bytes,
-                "snapshots_bytes": mesh_bytes + snapshot_bytes * snapshots_per_size,
-                "sismograms_bytes": signal_bytes,
-            })
+    for case, size in get_sizes(config, cases):
+        nodes = (params["order"] * size + 1) ** 3
+        fields = len(range(0, steps, cadence)) if "snapshots" in data else 0
+        snapshots = fields * repetitions
+        mesh_bytes = 12 * nodes * repetitions if fields else 0
+        signal = 8 + 4 * steps * (receivers + 1) if receivers else 0
+        largest = snapshot_storage_bytes(nodes, fields)
+        rows.append({
+            "case": case, "size": size, "nodes": nodes,
+            "snapshot_bytes": 4 * nodes, "snapshot_count": snapshots,
+            "mesh_bytes": mesh_bytes, "snapshots_bytes": mesh_bytes + 4 * nodes * snapshots,
+            "sismograms_bytes": repetitions * signal,
+            "peak_bytes": largest + signal if tp1 else max(largest, signal),
+        })
     return steps, receivers, rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
-    parser.add_argument("--cases", nargs="+", choices=("S", "M", "L"), default=["S", "M", "L"])
+    parser.add_argument("--cases", nargs="+", choices=("S", "M", "L"), help="Limiter aux tailles de référence")
     parser.add_argument("--data", nargs="+", choices=("snapshots", "sismograms"),
                         default=["snapshots", "sismograms"])
     args = parser.parse_args()
     try:
-        if len(set(args.cases)) != len(args.cases) or len(set(args.data)) != len(args.data):
+        if (args.cases and len(set(args.cases)) != len(args.cases)) or len(set(args.data)) != len(args.data):
             raise ValueError("Cas ou types répétés")
         steps, receivers, rows = estimate(args.config.resolve(), args.cases, args.data)
         print(f"Pas physiques estimés : {steps} ; récepteurs : {receivers}")
@@ -115,10 +107,11 @@ def main():
                   f"{row['mesh_bytes']/1e9:12.5f} {row['sismograms_bytes']/1e9:10.6f} "
                   f"{size_bytes/1e9:11.5f}")
         print(f"TOTAL BRUT : {total / 1e9:.5f} GB = {total / 2**30:.5f} GiB")
+        print(f"Pic brut temporaire estimé : {max(row['peak_bytes'] for row in rows) / 1e9:.5f} GB")
         print("GB = 1 000 000 000 octets ; GiB = 1 073 741 824 octets.")
         print("Un mesh.bin par essai ad-hoc avec snapshots ; les références in-situ n'en écrivent pas.")
-        print("T estimé par int(timemax/dt), comme l'estimation de compare.py ; "
-              "les arrondis float32 du C++ peuvent modifier le nombre réel de pas.")
+        print("Nombre de pas estimé avec la division float32 du solveur. "
+              "Le nombre mesuré est dans metrics.json (simulation.sample_count).")
         print("Hors JSON de statistiques, métriques, logs, figures, rapports, "
               "espace de gestion du système de fichiers et résultats déjà présents.")
     except (OSError, ValueError, TypeError, KeyError, OverflowError) as error:
