@@ -353,27 +353,33 @@ def extrema_summary(records):
 
 
 def plot_extrema_comparison(summary, output, plt):
-    fig, axes = plt.subplots(1, 2, figsize=(13, 5))
-    for ax, (metric, title) in zip(axes, (
-        ("compute_seconds", "Calcul des extrema seul"),
-        ("total_seconds", "Total du bloc : préparation + calcul + récupération"),
-    )):
-        for backend, label, color, style, marker in (
-            ("cpu", "CPU hôte séquentiel", "#2878b5", "-", "o"),
-            ("kokkos", "GPU — réduction Kokkos/CUDA", "#e58525", "--", "^"),
+    time_label = "Temps cumulé médian (s)"
+    for name, title, ylabel in (
+        ("compute", "Calcul des extrema", time_label),
+        ("total", "Extrema avec transferts", time_label),
+        ("volume", "Copies explicites vers l’hôte", "Volume cumulé par simulation (octets)"),
+    ):
+        fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
+        for backend, label, color, style, marker, volume_metric in (
+            ("cpu", "CPU séquentiel", "#2878b5", "-", "o", "input_bytes"),
+            ("kokkos", "GPU Kokkos/CUDA", "#d66a14", "--", "^", "result_bytes"),
         ):
+            # CPU copies the field, GPU copies only the reduction result.
+            # These counters exclude implicit unified-memory migrations.
+            metric = volume_metric if name == "volume" else f"{name}_seconds"
             rows = sorted((r for r in summary if r["backend"] == backend and r["metric"] == metric),
                           key=lambda r: r["elements"])
             ax.plot([r["elements"] for r in rows], [r["median"] for r in rows],
-                    label=label, color=color, linestyle=style, marker=marker)
-        ax.set(xlabel="Éléments par direction N", ylabel="Temps cumulé médian (s)", title=title)
-        ax.set_ylim(bottom=0)
-        ax.grid(alpha=.25)
-        ax.legend(fontsize=8, handlelength=4)
-    fig.suptitle("Simulation GPU dans les deux cas — extrema CPU ou GPU aux mêmes pas")
-    fig.tight_layout(rect=(0, 0, 1, .92))
-    fig.savefig(output / "cpu_gpu_extrema.svg")
-    plt.close(fig)
+                    label=label, color=color, linestyle=style, marker=marker, linewidth=2)
+        ax.set(xlabel="Éléments par direction N", ylabel=ylabel, title=title)
+        if name == "volume":
+            ax.set_yscale("log")
+        else:
+            ax.set_ylim(bottom=0)
+        ax.grid(axis="y", alpha=.22)
+        ax.legend(loc="center left" if name == "volume" else "best", frameon=False, handlelength=3)
+        fig.savefig(output / f"cpu_gpu_{name}.svg")
+        plt.close(fig)
 
 
 def compare_cpu_gpu(config, cases, help_text):
