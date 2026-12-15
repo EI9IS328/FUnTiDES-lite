@@ -91,6 +91,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   process_snapshots_ = opt.outputs != "sismograms";
   process_sismograms_ = opt.outputs != "snapshots";
   quantize_bits_ = opt.quantize_bits;
+  rle_adaptive_ = opt.rle_adaptive;
   is_snapshots_ = opt.is_snapshots_ && !is_in_situ_ && process_snapshots_ &&
                   quantize_bits_ == 0;
   snap_time_interval_ = opt.snap_time_interval_;
@@ -292,6 +293,11 @@ void SEMproxy::run()
   metrics_.extrema_backend = extrema_backend_;
   metrics_.quantize_bits = quantize_bits_;
   metrics_.quantized_rle = quantize_bits_ != 0 && rle_;
+  metrics_.rle_adaptive = rle_adaptive_;
+  if (quantize_bits_ != 0)
+    std::ofstream(std::filesystem::path(snap_folder_) / "quantized_snapshots.csv")
+        << "timestep,bits,encoding,values,runs,file_bytes,ratio,"
+           "quantize_s,rle_s,write_s\n";
   metrics_.rle = rle_;
 #ifdef USE_KOKKOS
   metrics_.execution_space = Kokkos::DefaultExecutionSpace::name();
@@ -950,14 +956,25 @@ void SEMproxy::writeQuantizedSnapshot(int timestep, const arrayReal& pressure)
   }
   metrics_.quantize_seconds += std::chrono::duration<double>(Clock::now() - start).count();
 
+  const double quantizeSeconds =
+      std::chrono::duration<double>(Clock::now() - start).count();
+
   std::vector<Run<Code>> runs;
+  double rleSeconds = 0;
   if (rle_)
   {
     start = Clock::now();
     runs = rleEncode(codes.data(), codes.size());
-    metrics_.quantized_rle_seconds +=
-        std::chrono::duration<double>(Clock::now() - start).count();
+    rleSeconds = std::chrono::duration<double>(Clock::now() - start).count();
+    metrics_.quantized_rle_seconds += rleSeconds;
   }
+  // Adaptive mode: once the wave fills the domain, runs get short and RLE
+  // becomes larger than the plain codes. The header flag tells the reader
+  // which encoding was kept, so each snapshot can choose the smaller one.
+  bool useRle = rle_;
+  if (rle_ && rle_adaptive_)
+    useRle = sizeof(std::uint64_t) + rleBytes(runs) < codes.size() * sizeof(Code);
+  if (useRle) ++metrics_.rle_used_count;
 
   start = Clock::now();
   if (!mesh_saved_)
@@ -972,12 +989,12 @@ void SEMproxy::writeQuantizedSnapshot(int timestep, const arrayReal& pressure)
 
   // Native byte order, as in mesh.bin. Write header fields without struct padding.
   const std::uint8_t bits = static_cast<std::uint8_t>(quantize_bits_);
-  const std::uint8_t encoding = rle_ ? 1 : 0;
+  const std::uint8_t encoding = useRle ? 1 : 0;
   output.write(reinterpret_cast<const char*>(&bits), sizeof(bits));
   output.write(reinterpret_cast<const char*>(&encoding), sizeof(encoding));
   output.write(reinterpret_cast<const char*>(&minimum), sizeof(minimum));
   output.write(reinterpret_cast<const char*>(&maximum), sizeof(maximum));
-  if (rle_)
+  if (useRle)
     rleWrite(output, runs);
   else
     output.write(reinterpret_cast<const char*>(codes.data()), codes.size() * sizeof(Code));
@@ -988,8 +1005,18 @@ void SEMproxy::writeQuantizedSnapshot(int timestep, const arrayReal& pressure)
   metrics_.quantized_snapshot_bytes += bytes;
   metrics_.snapshot_mb += bytes / 1e6;
   ++metrics_.quantized_snapshot_count;
-  metrics_.snapshot_write_seconds +=
+  const double writeSeconds =
       std::chrono::duration<double>(Clock::now() - start).count();
+  metrics_.snapshot_write_seconds += writeSeconds;
+
+  // One line per snapshot: ratio over time (float32 size / file size).
+  std::ofstream csv(std::filesystem::path(snap_folder_) / "quantized_snapshots.csv",
+                    std::ios::app);
+  csv << std::setprecision(9) << timestep << ',' << quantize_bits_ << ','
+      << (useRle ? "rle" : "plain") << ',' << count << ','
+      << (useRle ? runs.size() : 0) << ',' << bytes << ','
+      << double(count) * sizeof(float) / bytes << ',' << quantizeSeconds << ','
+      << rleSeconds << ',' << writeSeconds << '\n';
 }
 
 void SEMproxy::compressSnapshotRLE(int timestep, const arrayReal& pressure)
