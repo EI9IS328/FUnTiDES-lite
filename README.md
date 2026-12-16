@@ -579,6 +579,10 @@ python3 scripts/visualisation/make_video.py slices --out propagation.mp4 --fps 1
 plan (par défaut le milieu du domaine). Chaque pixel est interpolé
 bilinéairement à partir des quatre nœuds voisins de la coupe.
 
+Les images des coupes sont écrites en PPM binaire (P6) par défaut. L'option
+`--ppm-format p3` produit le format texte (P3, environ 4 fois plus gros, mêmes pixels).
+`scripts/benchmarks/compare_ppm_formats.py` mesure le coût des deux formats.
+
 ## TP3 : compression sans perte RLE
 
 Options (snapshots, même cadence `--snap-time-interval` que les autres sorties) :
