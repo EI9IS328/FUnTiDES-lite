@@ -2,8 +2,10 @@
 """TP3 part 1: cost of the in-situ PPM slice output, text (P3) versus binary (P6).
 
 Usage, from the repository root, once build/bin/semproxy is built:
-  python3 scripts/benchmarks/compare_ppm_formats.py [--sizes 20 60] [--reps 3]
+  python3 scripts/benchmarks/compare_ppm_formats.py [--sizes 20 60] [--reps 5]
           [--interval 20] [--timemax 1.5] [--out benchmarks/results/tp3-ppm]
+Defaults (sizes S and M, repetitions, order, domain, dt, timemax, snapshot interval)
+are read from scripts/benchmarks/config.json; every option above overrides it.
 
 For each mesh size it runs three settings, with the repetitions alternating the order:
   none  no output (baseline)
@@ -23,6 +25,8 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+CONFIG = json.loads((ROOT / "scripts/benchmarks/config.json").read_text())
+PARAMS = CONFIG["parameters"]
 SETTINGS = {"none": [], "p6": ["--is-slices", "--ppm-format", "p6"],
             "p3": ["--is-slices", "--ppm-format", "p3"]}
 
@@ -31,6 +35,8 @@ def run_once(exe, size, setting, directory, args):
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     command = [str(exe), "--ex", str(size), "--ey", str(size), "--ez", str(size),
+               "--order", str(PARAMS["order"]), "--lx", str(PARAMS["lx"]),
+               "--ly", str(PARAMS["ly"]), "--lz", str(PARAMS["lz"]),
                "--timemax", str(args.timemax), "--dt", str(args.dt),
                "--slice-plane", "xy", "--snap-time-interval", str(args.interval),
                "--snap-folder", "slices", *SETTINGS[setting]]
@@ -45,12 +51,14 @@ def run_once(exe, size, setting, directory, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--exe", type=Path, default=ROOT / "build/bin/semproxy")
-    parser.add_argument("--sizes", type=int, nargs="+", default=[20, 60],
-                        help="elements per side (default: 20 60; the L size of config.json is 120)")
-    parser.add_argument("--reps", type=int, default=3)
-    parser.add_argument("--interval", type=int, default=20, help="steps between images")
-    parser.add_argument("--timemax", type=float, default=1.5)
-    parser.add_argument("--dt", type=float, default=0.001)
+    parser.add_argument("--sizes", type=int, nargs="+",
+                        default=[CONFIG["sizes"]["S"], CONFIG["sizes"]["M"]],
+                        help="elements per side (default: sizes S and M of config.json)")
+    parser.add_argument("--reps", type=int, default=CONFIG["repetitions"])
+    parser.add_argument("--interval", type=int, default=PARAMS["snap-time-interval"],
+                        help="steps between images")
+    parser.add_argument("--timemax", type=float, default=PARAMS["timemax"])
+    parser.add_argument("--dt", type=float, default=PARAMS["dt"])
     parser.add_argument("--out", type=Path, default=ROOT / "benchmarks/results/tp3-ppm")
     args = parser.parse_args()
     if not args.exe.exists():
