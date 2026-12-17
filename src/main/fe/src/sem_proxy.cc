@@ -36,10 +36,11 @@ using namespace SourceAndReceiverUtils;
 
 // std::ofstream has already flushed and closed the file. Open it again
 // without truncating it and time the full persistence request.
-static void syncOutputFile(const std::filesystem::path& path, std::optional<double>& seconds)
+static void syncOutputFile(const std::filesystem::path& path, std::optional<double>& seconds,
+                           bool phaseTimers = true)
 {
   using Clock = std::chrono::steady_clock;
-  const auto start = Clock::now();
+  const auto start = phaseTimers ? Clock::now() : Clock::time_point{};
   const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
   if (fd == -1)
     throw std::system_error(errno, std::generic_category(), "Cannot open for fsync: " + path.string());
@@ -56,7 +57,8 @@ static void syncOutputFile(const std::filesystem::path& path, std::optional<doub
     throw std::system_error(syncError, std::generic_category(), "Cannot fsync " + path.string());
   if (closeError)
     throw std::system_error(closeError, std::generic_category(), "Cannot close " + path.string());
-  seconds = seconds.value_or(0) + std::chrono::duration<double>(Clock::now() - start).count();
+  if (phaseTimers)
+    seconds = seconds.value_or(0) + std::chrono::duration<double>(Clock::now() - start).count();
 }
 
 static std::vector<double> readHistogramEdges(const std::string& path)
@@ -117,6 +119,9 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
     histogram_edges_ = readHistogramEdges(opt.histogram_edges_file);
   is_in_situ_ = opt.mode == "in-situ";
   fsync_outputs_ = opt.fsync_outputs;
+  phase_timers_ = !opt.no_phase_timers;
+  trace_solver_steps_ = opt.trace_solver_steps;
+  quiet_steps_ = opt.quiet_steps;
   extrema_backend_ = opt.extrema_backend;
   process_snapshots_ = opt.outputs != "sismograms";
   process_sismograms_ = opt.outputs != "snapshots";
@@ -322,6 +327,7 @@ void SEMproxy::run()
   slice_nodes_.clear();
   metrics_.in_situ = is_in_situ_;
   metrics_.fsync_outputs = fsync_outputs_;
+  metrics_.phase_timers = phase_timers_;
   metrics_.outputs = process_snapshots_ ? (process_sismograms_ ? "both" : "snapshots")
                                        : "sismograms";
   metrics_.node_count = m_mesh->getNumberOfNodes();
@@ -405,14 +411,20 @@ void SEMproxy::run()
   // Keep work queued during setup out of the first computeOneStep measurement.
   Kokkos::fence("SEMproxy before first time step");
 #endif
+  if (trace_solver_steps_ && num_sample_ > 0)
+    metrics_.solver_step_seconds.reserve(num_sample_);
   for (int indexTimeSample = 0; indexTimeSample < num_sample_;
        indexTimeSample++)
   {
-    auto startComputeTime = Clock::now();
+    auto startComputeTime = phase_timers_ ? Clock::now() : Clock::time_point{};
     // computeOneStep attend déjà la fin des kernels Kokkos avec FENCE.
     m_solver->computeOneStep(dt_, indexTimeSample, solverData);
-    metrics_.compute_seconds +=
-        std::chrono::duration<double>(Clock::now() - startComputeTime).count();
+    if (phase_timers_)
+    {
+      const double stepSeconds = std::chrono::duration<double>(Clock::now() - startComputeTime).count();
+      metrics_.compute_seconds += stepSeconds;
+      if (trace_solver_steps_) metrics_.solver_step_seconds.push_back(stepSeconds);
+    }
     
     if (peak_pressure_)
     {
@@ -512,7 +524,7 @@ void SEMproxy::run()
     }
     else if (is_snapshots_ && indexTimeSample % snap_time_interval_ == 0)
     {
-      const auto startSnapshotTime = Clock::now();
+      const auto startSnapshotTime = phase_timers_ ? Clock::now() : Clock::time_point{};
       const double previousSync = metrics_.snapshot_fsync_seconds.value_or(0);
       // Vector : le solveur possède une copie distincte du champ de pression.
       // La recopier ici pour que saveSnapshot lise les résultats calculés.
@@ -523,9 +535,10 @@ void SEMproxy::run()
       saveSnapshot(indexTimeSample);
       ++metrics_.snapshot_count;
       // La préparation de la sortie (copie Vector incluse) est comptabilisée.
-      metrics_.snapshot_write_seconds +=
-          std::chrono::duration<double>(Clock::now() - startSnapshotTime)
-              .count() - (metrics_.snapshot_fsync_seconds.value_or(0) - previousSync);
+      if (phase_timers_)
+        metrics_.snapshot_write_seconds +=
+            std::chrono::duration<double>(Clock::now() - startSnapshotTime)
+                .count() - (metrics_.snapshot_fsync_seconds.value_or(0) - previousSync);
     }
 
     if (slice_bin_ && indexTimeSample % snap_time_interval_ == 0)
@@ -551,14 +564,14 @@ void SEMproxy::run()
       if (!is_snapshots_) ++metrics_.snapshot_count;
     }
 
-    if (indexTimeSample % 50 == 0)
+    if (!quiet_steps_ && indexTimeSample % 50 == 0)
     {
       m_solver->outputSolutionValues(indexTimeSample, i1, rhsElement[0],
                                      solverData.m_pnGlobal, "pnGlobal");
     }
 
     // Interpolation is common to both workflows; analysis is timed separately.
-    startComputeTime = Clock::now();
+    if (phase_timers_) startComputeTime = Clock::now();
     const int order = m_mesh->getOrder();
 
     for (int r = 0; r < static_cast<int>(receiver_coords_.size()); ++r)
@@ -618,8 +631,9 @@ void SEMproxy::run()
     solverData.m_i1 = solverData.m_i2;
     solverData.m_i2 = tmp;
 
-    metrics_.compute_seconds +=
-        std::chrono::duration<double>(Clock::now() - startComputeTime).count();
+    if (phase_timers_)
+      metrics_.compute_seconds +=
+          std::chrono::duration<double>(Clock::now() - startComputeTime).count();
   }
 
 
@@ -721,6 +735,7 @@ void SEMproxy::run()
   }
 
   cout << "------------------------------------------------ " << endl;
+  if (!phase_timers_) return;
   cout << "\n---- Elapsed Compute Time : " << metrics_.compute_seconds
        << " seconds." << endl;
   cout << "---- Elapsed Snapshot Write Time : "
@@ -936,7 +951,7 @@ float SEMproxy::find_cfl_dt(float cfl_factor)
 std::uintmax_t SEMproxy::saveMesh(bool sync)
 {
   using Clock = std::chrono::steady_clock;
-  const auto start = Clock::now();
+  const auto start = phase_timers_ ? Clock::now() : Clock::time_point{};
   const auto path = std::filesystem::path(snap_folder_) / "mesh.bin";
   std::ofstream output(path, std::ios::binary);
   if (!output)
@@ -954,9 +969,10 @@ std::uintmax_t SEMproxy::saveMesh(bool sync)
   output.close();
   if (!output)
     throw std::runtime_error("Cannot write mesh file: " + path.string());
-  metrics_.mesh_write_seconds = std::chrono::duration<double>(Clock::now() - start).count();
+  if (phase_timers_)
+    metrics_.mesh_write_seconds = std::chrono::duration<double>(Clock::now() - start).count();
   if (sync)
-    syncOutputFile(path, metrics_.mesh_fsync_seconds);
+    syncOutputFile(path, metrics_.mesh_fsync_seconds, phase_timers_);
   const auto bytes = std::filesystem::file_size(path);
   metrics_.mesh_mb = static_cast<double>(bytes) / 1e6;
   mesh_saved_ = true;
@@ -1019,7 +1035,7 @@ void SEMproxy::saveSnapshot(int timestep)
   if (!output)
     throw std::runtime_error("Cannot write snapshot file: " + path.string());
   if (fsync_outputs_)
-    syncOutputFile(path, metrics_.snapshot_fsync_seconds);
+    syncOutputFile(path, metrics_.snapshot_fsync_seconds, phase_timers_);
   // Compter uniquement les fichiers sauvegardés pendant cette exécution.
   metrics_.snapshot_mb +=
       static_cast<double>(std::filesystem::file_size(path)) / 1e6;

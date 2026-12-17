@@ -29,6 +29,8 @@ struct SemProxyMetrics
   double total_seconds = 0;
   double initialization_seconds = 0;
   double compute_seconds = 0;
+  bool phase_timers = true;
+  std::vector<double> solver_step_seconds;
   double snapshot_write_seconds = 0;
   double sismogram_write_seconds = 0;
   double snapshot_mb = 0;
@@ -174,6 +176,9 @@ class SEMproxy
   SemProxyMetrics metrics_;
   bool is_in_situ_ = false;
   bool fsync_outputs_ = false;
+  bool phase_timers_ = true;
+  bool trace_solver_steps_ = false;
+  bool quiet_steps_ = false;
   std::string extrema_backend_;
   std::vector<double> histogram_edges_;
   bool process_snapshots_ = true;
