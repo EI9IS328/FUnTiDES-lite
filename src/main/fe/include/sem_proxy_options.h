@@ -18,6 +18,7 @@ class SemProxyOptions
   std::string mesh = "cartesian";
   std::string mode = "ad-hoc";
   std::string outputs = "both";
+  bool fsync_outputs = false;
   std::string histogram_edges_file;
   std::string extrema_backend;  // Empty preserves the existing automatic path.
   float dt = 0.001;
@@ -120,6 +121,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.mode))(
         "outputs", "Outputs/analyses to enable: both (default) | snapshots | sismograms",
         cxxopts::value<std::string>(o.outputs))(
+        "fsync-outputs", "Sync each raw snapshot, mesh, sismogram, binary slice and statistics file",
+        cxxopts::value<bool>(o.fsync_outputs))(
         "histogram-edges", "Text file with one pressure bin edge per line (in-situ snapshots)",
         cxxopts::value<std::string>(o.histogram_edges_file))(
         "extrema-backend", "Measured snapshot extrema: cpu | kokkos (default: automatic, uninstrumented)",
