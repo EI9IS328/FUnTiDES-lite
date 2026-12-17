@@ -102,6 +102,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   slice_bin_ = opt.slice_bin_;
   slice_plane_ = opt.slice_plane_;
   slice_position_ = opt.slice_position_;
+  ppm_binary_ = opt.ppm_format == "p6";
   if (is_slices_ || slice_bin_ || is_snapshots_ || peak_pressure_ || quantize_bits_ != 0)
     std::filesystem::create_directories(snap_folder_);
   
@@ -1051,7 +1052,7 @@ void SEMproxy::saveSlice(int timestep, const arrayReal& pressure)
 
   const auto path = std::filesystem::path(snap_folder_) /
     ("slice_" + std::to_string(timestep) + ".ppm");
-  writeSlicePPM(path.string(), nodes, 512, 512);
+  writeSlicePPM(path.string(), nodes, 512, 512, ppm_binary_);
   metrics_.snapshot_mb += static_cast<double>(std::filesystem::file_size(path)) / 1e6;
 }
 void SEMproxy::saveQuantizedSnapshot(int timestep, const arrayReal& pressure)

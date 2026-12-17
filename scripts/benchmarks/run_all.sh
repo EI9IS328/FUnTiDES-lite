@@ -27,9 +27,10 @@ for path in "$PROJECT_ROOT/benchmark" "$PROJECT_ROOT/benchmarks" "$FIGURES_DIR" 
 done
 
 campaigns=(tp2_strong_scaling tp2_weak_scaling tp1 tp2_comparison tp2_cpu_gpu
-           tp2_scalability tp2_slices tp2_histogram tp3_compression tp3_quantization tp3_peak_pressure)
+           tp2_scalability tp2_slices tp2_histogram tp3_compression tp3_quantization tp3_peak_pressure
+           tp3_ppm_formats)
 drivers=(strong_scaling weak_scaling benchmark compare compare scalability_model compare_slices
-         benchmark_histogram benchmark_compression benchmark_quantization benchmark_peak)
+         benchmark_histogram benchmark_compression benchmark_quantization benchmark_peak compare_ppm_formats)
 
 mkdir -p -- "$FIGURES_DIR" "$RESULTS_DIR"
 # Use a writable lock file so exclusive locking also works on NFS.
@@ -91,6 +92,7 @@ expected = {
     "tp3_compression": "compression_pressure_ratio compression_net_saved_s compression_overhead_pct rle_evolution compression_sismograms",
     "tp3_quantization": "quantization_field_errors quantization_statistics quantization_histograms",
     "tp3_peak_pressure": "peak_overhead peak_accuracy peak_memory peak_map_S peak_map_M peak_map_L",
+    "tp3_ppm_formats": "ppm_formats",
 }[campaign].split()
 
 try:
@@ -208,6 +210,7 @@ for step in "${!campaigns[@]}"; do
         tp2_comparison|tp3_peak_pressure) args=("$COMPARE_CONFIG") ;;
         tp2_cpu_gpu) args=("$CONFIG" --compare-cpu-gpu) ;;
         tp2_scalability) args=("$tp1") ;;
+        tp3_ppm_formats) args=() ;;
         *) args=("$CONFIG") ;;
     esac
     FUNTIDES_CAMPAIGN="$name" python3 -u "$driver" "${args[@]}"
@@ -221,4 +224,3 @@ done
 
 printf '\n%d campagnes exécutées, %d déjà terminées.\nMesures : %s\nFigures : %s\n' \
     "$executed" "$skipped" "$RESULTS_DIR" "$FIGURES_DIR"
-printf 'TP3.1 : comparaison des images P3/P6 non incluse (benchmark indisponible).\n'
