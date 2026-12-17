@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure fixed-problem strong scaling of the ad-hoc and in-situ workflows."""
+"""Measure fixed-problem strong scaling of the OpenMP simulation."""
 
 import argparse
 import csv
@@ -15,7 +15,7 @@ import sys
 import tempfile
 from time import perf_counter
 
-from common import (checkpoint_csv, check_storage, cpu_resources, environment, finish_campaign, finish_trial,
+from common import (checkpoint_csv, check_storage, cpu_core, cpu_resources, environment, finish_campaign, finish_trial,
                     load_config, run_command, start_campaign, summarize)
 from compare import MARKERS, MODE_COLORS, STYLES, command, read_run
 from estimate_storage import count_receivers, raw_run_bytes, sample_count
@@ -30,12 +30,17 @@ LIBRARY_THREADS = dict.fromkeys((
 ), "1")
 
 
-def process_environment(threads):
+def process_environment(threads, config=None):
     settings = os.environ.copy()
     settings.update(LIBRARY_THREADS)
     settings.update(OMP_NUM_THREADS=str(threads), KOKKOS_NUM_THREADS=str(threads),
                     OMP_THREAD_LIMIT=str(threads), OMP_DYNAMIC="FALSE",
                     OMP_PROC_BIND="spread", OMP_PLACES="cores")
+    if config and config.get("protocol") == "compute":
+        settings.update(OMP_PROC_BIND="close", OMP_DISPLAY_AFFINITY="TRUE",
+                        OMP_AFFINITY_FORMAT="OpenMP CPU %A")
+        if config["cpu_ids"]:
+            settings["OMP_PLACES"] = ",".join(f"{{{cpu}}}" for cpu in config["cpu_ids"][:threads])
     return settings
 
 
@@ -74,6 +79,92 @@ def execute(config, kind, mode, threads, directory, receivers, analyzer):
         if values[metric] <= 0:
             raise ValueError(f"Durée nulle pour {metric} dans {directory}")
     return values, stats, samples
+
+
+def execute_compute(config, trial, directory):
+    """Run the same solver with field output, receivers and statistics disabled."""
+    size = config["size"]
+    ex, ey, ez = (size,) * 3 if isinstance(size, int) else size
+    threads = trial["threads"]
+    args = [config["executable"], "--outputs", "snapshots", "--mode", "ad-hoc",
+            "--ex", str(ex), "--ey", str(ey), "--ez", str(ez),
+            "--mesh", "cartesian", "--method", "sem", "--implem", "makutu",
+            f"--kokkos-num-threads={threads}"]
+    for key, value in config["parameters"].items():
+        args.extend([f"--{key}", str(value)])
+    selected = config["cpu_ids"][:threads]
+    if selected:
+        # Pin the process as well as the OpenMP pool. GNU OpenMP does not
+        # necessarily report affinity when running with one worker.
+        args = ["taskset", "--cpu-list", ",".join(map(str, selected)), *args]
+    directory.mkdir()
+    start = perf_counter()
+    run_command(args, directory, "simulation", process_environment(threads, config))
+    elapsed = perf_counter() - start
+
+    log = (directory / "simulation.log").read_text(encoding="utf-8")
+    check_runtime(log, threads)
+    report = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
+    sim = report["simulation"]
+    order = config["parameters"]["order"]
+    if (sim["sample_count"] != trial["samples"] or sim["element_count"] != ex * ey * ez
+            or sim["node_count"] != math.prod(order * n + 1 for n in (ex, ey, ez))):
+        raise ValueError(f"Nombre de pas ou maillage incorrect dans {directory}")
+    if (sim["outputs"] != "snapshots" or report["in_situ"] is not None
+            or any(sim[key] != 0 for key in ("snapshot_count", "receiver_count",
+                                             "snapshot_mb", "mesh_mb", "sismogram_mb"))
+            or any((directory / name).exists() for name in ("snapshots", "sismos.bin"))):
+        raise ValueError(f"Sorties de données inattendues dans {directory}")
+    compute = sim["compute_seconds"]
+    if not math.isfinite(compute) or compute <= 0:
+        raise ValueError(f"Temps de calcul invalide dans {directory}")
+    affinity = sorted(set(re.findall(r"^OpenMP CPU (.+)$", log, re.MULTILINE)))
+    if selected and threads == 1 and not affinity:
+        affinity = [str(selected[0])]
+    if selected and set(affinity) != set(map(str, selected)):
+        raise ValueError(f"Placement OpenMP différent des CPU demandés dans {directory}")
+    (directory / "openmp_affinity.json").write_text(json.dumps(affinity) + "\n", encoding="utf-8")
+    return {"workflow_seconds": elapsed, "compute_seconds": compute,
+            "compute_per_step_seconds": compute / trial["samples"]}
+
+
+def compute_summary(records, weak):
+    groups = {}
+    for row in records:
+        groups.setdefault(row["threads"], []).append(row["compute_per_step_seconds"])
+    baseline = summarize(groups[1])["median"]
+    scale = 100 if weak else 1
+    summary = []
+    for p, values in sorted(groups.items()):
+        stats = summarize(values)
+        summary.append({"threads": p, "unit": "s/pas", **stats,
+                        "ratio": scale * baseline / stats["median"],
+                        "ratio_min": scale * baseline / stats["max"],
+                        "ratio_max": scale * baseline / stats["min"]})
+    return summary
+
+
+def plot_compute(summary, output, config, plt, *, weak):
+    threads = [row["threads"] for row in summary]
+    fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
+    ax.plot(threads, [100] * len(threads) if weak else threads, "--",
+            color="0.45", label="Idéal")
+    ax.fill_between(threads, [r["ratio_min"] for r in summary], [r["ratio_max"] for r in summary],
+                    color="#2878b5", alpha=.2, label="Min–max")
+    ax.plot(threads, [r["ratio"] for r in summary], "o-", color="#2878b5", label="Médiane")
+    ax.set_xticks(threads)
+    ax.set_xlabel("Threads CPU")
+    ax.set_ylabel("Efficacité faible (%)" if weak else "Accélération T(1) / T(p)")
+    if weak:
+        elements = math.prod(config["cases"][0][axis] for axis in ("ex", "ey", "ez"))
+        ax.set_title(f"Weak scaling OpenMP · {elements:,} éléments/thread".replace(",", " "))
+    else:
+        ax.set_title(f"Strong scaling OpenMP · {config['size']}³ éléments")
+    ax.grid(axis="y", alpha=.22)
+    ax.spines[["top", "right"]].set_visible(False)
+    ax.legend(frameon=False)
+    fig.savefig(output / ("weak_scaling.svg" if weak else "strong_scaling.svg"))
+    plt.close(fig)
 
 
 def scaling_summary(records, *, weak=False):
@@ -153,8 +244,13 @@ def plot_results(summary, output, config, plt):
 
 
 def trial_plan(config, cases):
-    # Reverse both sweeps on alternate repetitions to limit order bias.
+    # Reverse the thread sweep on alternate repetitions to limit order bias.
     samples = sample_count(config["parameters"])
+    if config.get("protocol") == "compute":
+        for repeat in range(1, config["repetitions"] + 1):
+            for case in cases if repeat % 2 else reversed(cases):
+                yield {**case, "repeat": repeat, "samples": samples}
+        return
     for kind in KINDS:
         for repeat in range(1, config["repetitions"] + 1):
             for case in cases if repeat % 2 else reversed(cases):
@@ -169,6 +265,7 @@ def scaling_cases(config):
 MEASUREMENTS = ("workflow_seconds", "simulation_seconds", "compute_seconds", "write_raw_seconds",
                 "raw_mb", "read_seconds", "analysis_seconds", "write_statistics_seconds",
                 "statistics_mb", "write_seconds", "total_mb")
+COMPUTE_MEASUREMENTS = ("workflow_seconds", "compute_seconds", "compute_per_step_seconds")
 
 
 def saved_trials(path, plan):
@@ -178,22 +275,57 @@ def saved_trials(path, plan):
         raise ValueError(f"Lien symbolique refusé : {path}")
     if not path.exists():
         return records
+    compute = "mode" not in plan[0]
+    columns = COMPUTE_MEASUREMENTS if compute else MEASUREMENTS
     with path.open(newline="", encoding="utf-8") as source:
         reader = csv.DictReader(source)
-        if reader.fieldnames != [*plan[0], *MEASUREMENTS]:
+        if reader.fieldnames != [*plan[0], *columns]:
             raise ValueError(f"Colonnes de mesure incompatibles dans {path}")
         for i, row in enumerate(reader):
             if i >= len(plan) or any(row[k] != str(v) for k, v in plan[i].items()):
                 raise ValueError(f"Essai inattendu ou dupliqué, ligne {i + 2} de {path}")
-            if any(not row[k] for k in MEASUREMENTS):
+            if any(not row[k] for k in columns):
                 raise ValueError(f"Mesure incomplète, ligne {i + 2} de {path}")
-            values = {k: float(row[k]) for k in MEASUREMENTS}
+            values = {k: float(row[k]) for k in columns}
             if (None in row or not all(math.isfinite(v) and v >= 0 for v in values.values())
                     or any(values[k] <= 0 for k in TIMERS)):
                 raise ValueError(f"Mesure invalide, ligne {i + 2} de {path}")
+            if compute and not math.isclose(values["compute_per_step_seconds"],
+                                            values["compute_seconds"] / plan[i]["samples"]):
+                raise ValueError(f"Temps par pas incohérent, ligne {i + 2} de {path}")
             records.append({**plan[i], **values})
     # Never pair an old run with a fresh one after an interruption.
-    return records[:len(records) // len(MODES) * len(MODES)]
+    return records if compute else records[:len(records) // len(MODES) * len(MODES)]
+
+
+def write_scaling_outputs(config, records, output, figures, *, weak):
+    compute = config.get("protocol") == "compute"
+    prefix = "weak" if weak else "strong"
+    names = [f"{prefix}_scaling.svg"] if compute else [f"{prefix}_scaling_{kind}.svg" for kind in KINDS]
+    paths = [figures / name for name in names]
+    report = output / "summary.csv"
+    if any(p.is_symlink() for p in [report, *paths]):
+        raise ValueError("Lien symbolique refusé dans les résultats")
+    missing = [p for p in paths if not p.is_file() or not p.stat().st_size]
+    if not missing and report.is_file() and report.stat().st_size:
+        return
+    summary = compute_summary(records, weak) if compute else scaling_summary(records, weak=weak)
+    if not report.is_file() or not report.stat().st_size:
+        checkpoint_csv(report, summary)
+    if missing:
+        import matplotlib.pyplot as plt
+        figures.mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=figures) as tmp:
+            if compute:
+                plot_compute(summary, Path(tmp), config, plt, weak=weak)
+            elif weak:
+                from weak_scaling import plot_results as render
+                render(summary, Path(tmp), config, plt)
+            else:
+                plot_results(summary, Path(tmp), config, plt)
+            for path in missing:
+                (Path(tmp) / path.name).replace(path)
+        print(f"Figures disponibles dans {figures}", flush=True)
 
 
 def restore_scaling(output, figures, weak):
@@ -206,31 +338,14 @@ def restore_scaling(output, figures, weak):
     config = json.loads((output / "config.json").read_text(encoding="utf-8"))
     json.loads((output / "environment.json").read_text(encoding="utf-8"))
     if weak:
-        from weak_scaling import scaling_cases as cases, plot_results as render
+        from weak_scaling import scaling_cases as cases
     else:
-        cases, render = scaling_cases, plot_results
+        cases = scaling_cases
     plan = list(trial_plan(config, cases(config)))
     records = saved_trials(output / "runs.csv", plan)
     if len(records) != len(plan):
         return False
-    prefix = "weak" if weak else "strong"
-    paths = [figures / f"{prefix}_scaling_{kind}.svg" for kind in KINDS]
-    if any(p.is_symlink() for p in paths):
-        raise ValueError("Lien symbolique refusé dans le dossier des figures")
-    missing = [p for p in paths if not p.is_file() or not p.stat().st_size]
-    report = output / "summary.csv"
-    summary = scaling_summary(records, weak=weak)
-    if not report.is_file() or not report.stat().st_size:
-        checkpoint_csv(report, summary)
-    if not missing:
-        return True
-    import matplotlib.pyplot as plt
-    figures.mkdir(exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=figures) as tmp:
-        render(summary, Path(tmp), config, plt)
-        for path in missing:
-            (Path(tmp) / path.name).replace(path)
-    print(f"Figures régénérées depuis {len(records)} mesures dans {figures}")
+    write_scaling_outputs(config, records, output, figures, weak=weak)
     return True
 
 
@@ -264,34 +379,40 @@ def scaling_digest(config):
 
 def run_trials(config, info, cases, configurations, resume):
     weak = "cases" in config
+    compute = config.get("protocol") == "compute"
     name = "weak-scaling" if weak else "strong-scaling"
     plan = list(trial_plan(config, cases))
     interval = config["parameters"]["snap-time-interval"]
-    peak = max(raw_run_bytes(config, c["size"], kind, interval, extra_step=True)
-               for c in configurations.values() for kind in KINDS)
+    peak = 0 if compute else max(raw_run_bytes(config, c["size"], kind, interval, extra_step=True)
+                                 for c in configurations.values() for kind in KINDS)
     info["scaling_sha256"] = scaling_digest(config)
     output, work = start_campaign(name, config, peak, info, resume=resume)
     analyzer = Path(__file__).resolve().parents[1] / "analyze.py"
     receivers = output / "receivers.txt"
-    receiver_count = count_receivers(receivers)
+    receiver_count = None if compute else count_receivers(receivers)
     records = saved_trials(output / "runs.csv", plan) if resume else []
     pending = plan[len(records):]
-    volume = sum(raw_run_bytes(config, configurations[r["threads"]]["size"], "snapshots", interval)
-                 for r in pending if r["data"] == "snapshots" and r["mode"] == "ad-hoc")
-    print(f"{name} : {len(records)} essais conservés, {len(pending)} à exécuter. "
-          f"Snapshots et maillages restants : environ {volume / 1e9:.2f} GB cumulés.", flush=True)
+    print(f"{name} : {len(records)} essais conservés, {len(pending)} à exécuter.", flush=True)
+    if not compute:
+        volume = sum(raw_run_bytes(config, configurations[r["threads"]]["size"], "snapshots", interval)
+                     for r in pending if r["data"] == "snapshots" and r["mode"] == "ad-hoc")
+        print(f"Snapshots et maillages restants : environ {volume / 1e9:.2f} GB cumulés.", flush=True)
     progress(records, plan)
     for trial in pending:
-        kind, mode, p, repeat = (trial[k] for k in ("data", "mode", "threads", "repeat"))
+        p, repeat = trial["threads"], trial["repeat"]
         current = configurations[p]
-        directory = work / f"{kind}-p{p}-run{repeat:02d}-{mode}"
-        print(f"{kind} ; {p} threads ; maillage={current['size']} ; "
-              f"essai {repeat}/{config['repetitions']} ; {mode}", flush=True)
-        values, stats, samples = execute(current, kind, mode, p, directory, receivers, analyzer)
-        # read_run already checks every snapshot index, node count and receiver index.
-        if samples != trial["samples"] or (kind == "sismograms" and
-                                          len(stats[kind]["per_receiver"]) != receiver_count):
-            raise ValueError("Nombre de pas ou de récepteurs incorrect")
+        print(f"{p} threads, maillage {current['size']}, essai {repeat}/{config['repetitions']}", flush=True)
+        if compute:
+            directory = work / f"compute-p{p}-run{repeat:02d}"
+            values = execute_compute(current, trial, directory)
+        else:
+            kind, mode = trial["data"], trial["mode"]
+            directory = work / f"{kind}-p{p}-run{repeat:02d}-{mode}"
+            print(f"{kind}, {mode}", flush=True)
+            values, stats, samples = execute(current, kind, mode, p, directory, receivers, analyzer)
+            if samples != trial["samples"] or (kind == "sismograms" and
+                                              len(stats[kind]["per_receiver"]) != receiver_count):
+                raise ValueError("Nombre de pas ou de récepteurs incorrect")
         target = output / directory.name
         if resume and target.exists():
             if target.is_symlink() or not target.is_dir():
@@ -305,55 +426,67 @@ def run_trials(config, info, cases, configurations, resume):
     return output, work, records
 
 
-def run_campaign(config, info, plt, resume=False):
-    configurations = {p: config for p in config["threads"]}
-    output, work, records = run_trials(config, info, scaling_cases(config), configurations, resume)
-    summary = scaling_summary(records)
-    checkpoint_csv(output / "summary.csv", summary)
+def run_scaling(config, cases, configurations, resume):
+    threads = list(configurations)
+    info = scaling_environment(config, threads)
+    output, work, records = run_trials(config, info, cases, configurations, resume)
     figures = output / "figures"
-    plot_results(summary, figures, config, plt)
+    write_scaling_outputs(config, records, output, figures, weak="cases" in config)
     finish_campaign(output, work, len(records))
-    print(f"Campagne terminée : {output}\nFigures : {figures}")
+    print(f"Campagne terminée : {output}")
     return output
 
 
-def main():
+def scaling_environment(config, threads):
+    resources = cpu_resources()
+    limit = resources["physical_cores"] or len(resources["affinity_cpus"])
+    if max(threads) > limit:
+        raise ValueError(f"Le scaling demande {max(threads)} threads pour {limit} cœurs disponibles")
+    cpus = config.get("cpu_ids", [])
+    if cpus:
+        if len(cpus) < max(threads) or not set(cpus).issubset(resources["affinity_cpus"]):
+            raise ValueError("cpu_ids doit couvrir tous les threads et respecter l'affinité disponible")
+        if len({cpu_core(cpu) for cpu in cpus}) != len(cpus):
+            raise ValueError("cpu_ids doit désigner un seul processeur logique par cœur physique")
+    if resources["physical_cores"] is None:
+        print("Topologie physique inconnue, vérifier les cœurs disponibles avant d'interpréter les résultats.")
+
+    import matplotlib
+    matplotlib.use("Agg")
+    info = environment(config, Path(config["storage"]["directory"]))
+    if info["build"].get("CMAKE_BUILD_TYPE") != "Release":
+        raise ValueError("Compilation Release non confirmée dans CMakeCache.txt")
+    for p in threads:
+        probe = subprocess.run([config["executable"], f"--kokkos-num-threads={p}", "--help"],
+                               env=process_environment(p, config), capture_output=True, text=True, check=True)
+        check_runtime(probe.stdout, p)
+        if "--outputs" not in probe.stdout:
+            raise ValueError("Recompiler semproxy pour disposer de l'option --outputs")
+
+    def recorded_settings(p, setup):
+        return {key: value for key, value in process_environment(p, setup).items()
+                if key.startswith(("OMP_", "KOKKOS_")) or key in LIBRARY_THREADS}
+
+    info.update(resources, executable=config["executable"], OMP_NUM_THREADS=threads,
+                simulation_environment={str(p): recorded_settings(p, config) for p in threads},
+                analysis_environment=None if config.get("protocol") == "compute" else recorded_settings(1, None))
+    return info
+
+
+def main(experiment="strong", prepare=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     parser.add_argument("--resume", action="store_true", help="Reprendre la campagne de run_all.sh")
     args = parser.parse_args()
     try:
         config_path = args.config.resolve()
-        config = load_config(config_path, "strong")
-        resources = cpu_resources()
-        limit = resources["physical_cores"] or len(resources["affinity_cpus"])
-        if max(config["threads"]) > limit:
-            raise ValueError(f"threads dépasse les {limit} cœurs disponibles détectés ; adapter la configuration")
-        if resources["physical_cores"] is None:
-            print("Topologie physique inconnue : vérifier les cœurs disponibles avant d'interpréter les résultats.")
-        info = environment(config, Path(config["storage"]["directory"]))
-        if info["build"].get("CMAKE_BUILD_TYPE") != "Release":
-            raise ValueError("Compilation Release non confirmée dans CMakeCache.txt ; configurer votre build en Release")
-        # Probe initialization only; no physics or timed workflow is run here.
-        for p in config["threads"]:
-            probe = subprocess.run([config["executable"], f"--kokkos-num-threads={p}", "--help"],
-                                   env=process_environment(p), capture_output=True, text=True, check=True)
-            check_runtime(probe.stdout, p)
-            if "--outputs" not in probe.stdout:
-                raise ValueError("Recompiler semproxy : --outputs est absent")
-        import numpy as np
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-        def recorded_settings(p):
-            return {key: value for key, value in process_environment(p).items()
-                    if key.startswith(("OMP_", "KOKKOS_")) or key in LIBRARY_THREADS}
-        info.update(resources)
-        info.update(executable=config["executable"], python=sys.version, numpy=np.__version__,
-                    matplotlib=matplotlib.__version__, OMP_NUM_THREADS=config["threads"],
-                    simulation_environment={str(p): recorded_settings(p) for p in config["threads"]},
-                    analysis_environment=recorded_settings(1))
-        run_campaign(config, info, plt, args.resume)
+        config = load_config(config_path, experiment)
+        if prepare is None:
+            cases = scaling_cases(config)
+            configurations = {p: config for p in config["threads"]}
+        else:
+            cases, configurations = prepare(config)
+        run_scaling(config, cases, configurations, args.resume)
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, ImportError,
             subprocess.SubprocessError) as error:
         parser.exit(1, f"Erreur : {error}\n")

@@ -66,8 +66,26 @@ def load_config(path, experiment=None, *, check_executable=True):
     if experiment:
         options = json.loads(path.read_text(encoding="utf-8"))
         keys = {"compare": {"precision_intervals"}, "strong": {"size", "threads"}, "weak": {"cases"}}
-        if not isinstance(options, dict) or set(options) != keys[experiment]:
-            raise ValueError(f"Champs attendus dans {path} : {', '.join(sorted(keys[experiment]))}")
+        required_options = keys[experiment]
+        compute_options = {"protocol", "timemax", "repetitions", "cpu_ids"}
+        compute_scaling = experiment in ("strong", "weak") and isinstance(options, dict) and "protocol" in options
+        if compute_scaling:
+            required_options = required_options | compute_options
+        if not isinstance(options, dict) or set(options) != required_options:
+            raise ValueError(f"Champs attendus dans {path} : {', '.join(sorted(required_options))}")
+        if compute_scaling:
+            if options["protocol"] != "compute":
+                raise ValueError("Le protocole de scaling doit être compute")
+            duration = options.pop("timemax")
+            if type(duration) not in (int, float) or not math.isfinite(duration) or duration < params["dt"]:
+                raise ValueError("timemax doit être fini et au moins égal à dt")
+            params["timemax"] = duration
+            if type(options["repetitions"]) is not int or options["repetitions"] < 5:
+                raise ValueError("Le scaling demande au moins cinq répétitions")
+            cpus = options["cpu_ids"]
+            if (not isinstance(cpus, list) or any(type(cpu) is not int or cpu < 0 for cpu in cpus)
+                    or len(cpus) != len(set(cpus))):
+                raise ValueError("cpu_ids doit être une liste d'identifiants CPU distincts et positifs ou nuls")
         if experiment == "compare":
             intervals = options["precision_intervals"]
             if (not isinstance(intervals, list) or any(type(k) is not int or k <= 0 for k in intervals)
@@ -150,15 +168,18 @@ def run_command(command, directory, name, env=None):
             raise RuntimeError(f"Échec de {name}, consulter {log_path}") from error
 
 
+def cpu_core(cpu):
+    topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+    return tuple((topology / key).read_text().strip() for key in ("physical_package_id", "core_id"))
+
+
 def cpu_resources():
     """Count physical cores within the process affinity mask when Linux exposes them."""
     cpus = sorted(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else list(range(os.cpu_count() or 1))
     cores = set()
     try:
         for cpu in cpus:
-            topology = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
-            cores.add(((topology / "physical_package_id").read_text().strip(),
-                       (topology / "core_id").read_text().strip()))
+            cores.add(cpu_core(cpu))
     except OSError:
         cores = set()
     model = None

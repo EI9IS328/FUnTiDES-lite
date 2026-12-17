@@ -98,6 +98,8 @@ expected = {
 try:
     config = json.loads((output / "config.json").read_text())
     environment = json.loads((output / "environment.json").read_text())
+    if campaign in ("tp2_strong_scaling", "tp2_weak_scaling") and config.get("protocol") == "compute":
+        expected = ["weak_scaling" if campaign == "tp2_weak_scaling" else "strong_scaling"]
     if campaign == "tp1":
         params = config["parameters"]
         steps = range(0, sample_count(params), params["snap-time-interval"])

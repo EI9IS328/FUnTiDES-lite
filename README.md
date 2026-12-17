@@ -125,19 +125,11 @@ Compilation, nettoyage et contrôles sont hors des chronomètres des mesures.
 Les paramètres restent dans les quatre JSON de `scripts/benchmarks/`. Pour le workflow
 CUDA, `OMP_NUM_THREADS` est conservé s'il est défini, sinon il vaut 1 ; les
 bibliothèques numériques sont limitées à un thread. Les pilotes strong/weak
-définissent eux-mêmes leurs pools de simulation. Avec les configurations
-fournies, le lancement prévoit **545 simulations**, avec cinq répétitions :
-
-- comparaison ad-hoc/in-situ : S = `[12,16,20]`, M = `[24,28,32]`, L = `[35,38,40]` ;
-- extrema CPU/GPU : S = `[10,20,30]`, M = `[40,50]`, L = `[60,70,80]` ;
-- strong scaling : N = 50, threads = `[1,2,3,4,6,8]` ;
-- weak scaling : 8 000 éléments par thread, avec ces mêmes nombres de threads.
-
-Le pic brut nominal est d'environ **3,20 GB**, lors de la comparaison de
-précision à N = 40, k = 1. Les dimensions sont des nombres d'éléments ;
-le nombre de nœuds vaut `(order*N+1)^3` dans les cas cubiques.
-Il faut huit cœurs physiques disponibles et assez de mémoire CPU/GPU ; le
-budget disque ne garantit pas la capacité mémoire ni un temps d'exécution court.
+définissent leurs pools de simulation. Chaque campagne OpenMP réalise 30 essais
+avec 200 pas et cinq répétitions pour chacun des six nombres de threads.
+Le strong scaling conserve le maillage `60 × 60 × 60`. Le weak scaling
+conserve 8 000 éléments par thread. L'estimation du pic brut se calcule avec
+`python3 scripts/benchmarks/estimate_tp2_storage.py`.
 
 **Après chaque essai ad-hoc analysé, contrôlé et enregistré dans les CSV**, seuls
 ses `snapshots/snapshot_<pas>.bin` et `snapshots/mesh.bin`, ou son `sismos.bin`,
@@ -414,155 +406,72 @@ La génération du rapport et des figures est hors des chronomètres.
 
 ## Strong scaling Kokkos/OpenMP
 
-Cette expérience garde le problème fixe et fait varier seulement le nombre de
-threads CPU. Utiliser un même exécutable **Release, Kokkos/OpenMP, sans CUDA**
-pour toute la campagne et le recompiler après les modifications de `main.cc`.
-Les fichiers CMake ne sont pas modifiés. Le script vérifie le mode Release
-dans le `CMakeCache.txt` du build et le backend réellement annoncé par Kokkos.
+Cette expérience mesure le calcul sur un maillage fixe de `60 × 60 × 60` éléments.
+Elle utilise un build Release avec Kokkos/OpenMP et fait varier le nombre
+de threads de 1 à 6. Les paramètres `timemax = 0.2` et `dt = 0.001` donnent
+200 pas par essai. Chaque nombre de threads est testé cinq fois. Le parcours
+est inversé une répétition sur deux.
 
-Depuis la racine, avec NumPy et Matplotlib dans l'environnement Python :
+Depuis la racine du projet, avec NumPy et Matplotlib disponibles :
 
 ```sh
 python3 scripts/benchmarks/strong_scaling.py scripts/benchmarks/strong_scaling_config.json
 ```
 
-La configuration contient une seule `size` : `ex = ey = ez = size`. Les
-paramètres physiques, l'ordre et la cadence restent fixes pour toutes les
-exécutions. Les chemins sont relatifs au JSON. Adapter `executable` à votre
-build et `threads` aux cœurs disponibles sur la machine ; la liste commence
-par 1 pour fournir la référence. Le script refuse de dépasser le nombre de
-cœurs physiques détectés dans l'affinité du processus. Si cette topologie
-n'est pas accessible, il vérifie les processeurs logiques et le signale.
-Il ne réserve pas les ressources : utiliser une machine ou une allocation
-disponible, sans autres travaux concurrents.
+Le pilote configure le solveur pour mesurer le calcul sans snapshots,
+interpolation aux récepteurs ni statistiques. La figure utilise le temps de
+calcul par pas issu de `metrics.json`. Le temps mural du processus complet
+est également enregistré dans `runs.csv`.
 
-Pour chaque nombre de threads, snapshots et sismogrammes sont mesurés
-séparément, en ad-hoc et en in-situ, cinq fois par défaut. Les snapshots sont
-analysés aux mêmes indices `0, k, 2k, ...` dans les deux approches ; les
-sismogrammes utilisent les mêmes récepteurs et tous les pas. Il n'y a pas de
-campagne de précision supplémentaire. Le volume brut d'un essai snapshots
-est `n*(12 + 4*T)` octets, avec `n=(order*N+1)^3` et `T` sorties. L'estimation
-de la campagne inclut un maillage par essai ad-hoc, les répétitions et les
-nombres de threads configurés. Elle utilise le nombre nominal de pas ; les
-compteurs mesurés restent la référence.
+Le champ `cpu_ids` contient les identifiants des processeurs logiques à
+utiliser, dans l'ordre souhaité, avec un seul identifiant par cœur physique.
+Pour un processeur hybride, sélectionner des cœurs du même type dans
+l'affinité disponible. Pour chaque valeur de `p`, le pilote utilise les `p`
+premiers identifiants et fixe l'affinité du processus avec `taskset`.
+Une liste vide utilise les cœurs accessibles avec
+`OMP_PLACES=cores` et `OMP_PROC_BIND=close`. Les réglages OpenMP figurent dans
+`environment.json` et les affinités affichées par OpenMP dans les
+`openmp_affinity.json` de chaque essai. À un thread avec `cpu_ids` renseigné,
+le pilote peut relever le CPU de la commande `taskset` si OpenMP ne l'affiche pas.
 
-Le pilote demande explicitement les threads à Kokkos et OpenMP, désactive
-l'ajustement dynamique et utilise `OMP_PLACES=cores`, `OMP_PROC_BIND=spread`.
-Le pool Kokkos effectif est contrôlé dans chaque log, ainsi que le backend.
-Les processus Python d'analyse gardent OpenMP et les bibliothèques numériques
-à un thread. C'est donc la scalabilité du **workflow avec le solveur et les
-analyses Kokkos parallélisés**, avec un post-traitement Python fixe. Les E/S et
-le code séquentiel ne deviennent pas automatiquement parallèles.
-
-Chaque répétition alterne l'ordre ad-hoc/in-situ ; le parcours des nombres de
-threads est également inversé une répétition sur deux. Aucun échauffement ni
-vidage des caches n'est ajouté. Les appels `--help` de vérification initialisent
-les pools de threads, sans exécuter la physique et hors chronométrage.
-
-Un chronomètre externe couvre le workflow complet : démarrage et fin des
-processus, simulation et écritures, puis lecture/analyse Python en ad-hoc.
-Le JSON de statistiques est inclus dans les deux approches. La lecture des
-rapports, les contrôles et la génération des figures sont hors de ce temps.
-Les sorties de processus sont redirigées vers leurs logs dans les deux cas.
-
-Les résultats sont dans `benchmarks/results/strong-scaling/` :
-
-- `runs.csv` : toutes les mesures individuelles, avec nombre de threads,
-  approche, répétition, type de données et compteurs de calcul/analyse/E/S ;
-- configuration, récepteurs et `environment.json` : machine, affinité,
-  compilation, versions Python/NumPy/Matplotlib et réglages des sous-processus ;
-- un dossier par exécution contenant logs, métriques, statistiques et données
-  brutes éventuelles ; aucun fichier brut n'est supprimé par le pilote ;
-- `figures/strong_scaling_snapshots.svg` et `figures/strong_scaling_sismograms.svg`.
-
-Chaque figure contient trois panneaux selon le nombre de threads `p` :
-temps médian du workflow `T(p)`, accélération `S(p)=T(1)/T(p)` et efficacité
-`E(p)=100*S(p)/p`. Chaque approche utilise sa propre référence à un thread.
-Ad-hoc est en ligne continue et in-situ en ligne discontinue ; seules les
-médianes sont représentées. Les références idéales sont `S(p)=p` et `E(p)=100 %`.
-Les rapports sont calculés à partir des médianes, pas en moyennant des rapports
-entre essais. Une approche peut être plus rapide en temps absolu tout en ayant
-une accélération plus faible.
-
-Un plateau doit être confronté aux compteurs : E/S, parties séquentielles,
-synchronisations ou bande passante mémoire peuvent limiter le gain. Ces temps
-ne suffisent pas à identifier seuls la cause. Une efficacité supérieure à
-100 % est possible, notamment avec des effets de cache, et doit être examinée.
-Les caches disque ne sont pas contrôlés et aucun `fsync` n'est ajouté : les
-mesures d'E/S ne représentent pas un débit physique garanti du disque.
-L'expérience complète l'étape 5 du TP2 ; elle ne remplace pas son modèle
-d'évolution des coûts avec la taille du maillage et la contrainte CFL.
+`benchmarks/results/strong-scaling/` contient `runs.csv`, `summary.csv`
+et `figures/strong_scaling.svg`. La courbe représente
+`T₁/Tₚ`, le rapport entre le temps médian à un thread et celui à `p`
+threads. La bande min–max utilise la même référence médiane à un thread.
+La droite idéale vaut `p`. Les cinq essais sont conservés dans le CSV et
+les 200 pas comprennent les premiers pas de chaque exécution.
 
 ## Weak scaling Kokkos/OpenMP
 
-Le weak scaling augmente ensemble les threads et le nombre total d'éléments.
-Il utilise le même exécutable Release/Kokkos/OpenMP que le strong scaling,
-sans modification C++ ou CMake supplémentaire. Depuis la racine :
+Le weak scaling augmente le maillage et le domaine physique avec le nombre
+de threads. La taille d'un élément reste fixe dans chaque direction. Le
+nombre d'éléments par thread reste constant. Le premier cas utilise un
+thread et sert de référence.
 
 ```sh
 python3 scripts/benchmarks/weak_scaling.py scripts/benchmarks/weak_scaling_config.json
 ```
 
-Le JSON contient `executable`, `receivers`, `cases`, `repetitions` et
-`parameters`. Chaque cas indique explicitement `threads`, `ex`, `ey`, `ez`.
-La référence est le premier cas, à un thread. Les nombres de threads doivent
-être distincts et croissants ; le script vérifie exactement
-`ex*ey*ez = threads * (ex0*ey0*ez0)`.
+| Threads | Maillage | Éléments par thread |
+|---:|---|---:|
+| 1 | 20 × 20 × 20 | 8 000 |
+| 2 | 40 × 20 × 20 | 8 000 |
+| 3 | 40 × 30 × 20 | 8 000 |
+| 4 | 40 × 40 × 20 | 8 000 |
+| 5 | 40 × 40 × 25 | 8 000 |
+| 6 | 40 × 40 × 30 | 8 000 |
 
-| Threads | Maillage | Domaine physique calculé |
-|---:|---|---|
-| 1 | 20 × 20 × 20 | 2000 × 2000 × 2000 |
-| 2 | 40 × 20 × 20 | 4000 × 2000 × 2000 |
-| 4 | 40 × 40 × 20 | 4000 × 4000 × 2000 |
-| 8 | 40 × 40 × 40 | 4000 × 4000 × 4000 |
+Les règles du strong scaling s'appliquent au placement OpenMP, aux 200 pas
+et aux cinq répétitions. Les résultats se trouvent dans
+`benchmarks/results/weak-scaling/`. La figure `figures/weak_scaling.svg`
+affiche l'efficacité `100 × T₁/Tₚ` et la dispersion min–max normalisée par
+la même référence. L'efficacité idéale vaut 100 %.
 
-Les longueurs de `parameters` décrivent le premier cas. Pour chaque cas,
-le script calcule `lx = lx0 * ex/ex0`, et de même pour y et z. On conserve
-ainsi les dimensions physiques des éléments, l'ordre, `dt`, `timemax` et la
-cadence ; aucun raffinement spatial n'est introduit. Le pas de temps doit
-être stable pour le modèle choisi. Les coordonnées de source et des récepteurs
-restent fixes et doivent appartenir à chaque domaine.
-
-Le réglage fourni garde 8000 éléments par thread. Le nombre de nœuds vaut
-`(order*ex+1)*(order*ey+1)*(order*ez+1)` ; les frontières font varier légèrement
-les nœuds par thread. Les charges du solveur par éléments et des statistiques
-par nœuds ne sont donc pas strictement identiques. Le CSV conserve les deux
-comptages et les longueurs réellement transmises au programme.
-
-Le pilote réutilise l'exécution du strong scaling : mêmes contrôles du backend
-et du pool effectif, placement OpenMP, analyse Python à un thread et chronomètre
-du workflow complet. Snapshots et sismogrammes restent séparés ; les approches
-analysent les mêmes instants à chaque taille. Cinq répétitions par défaut,
-ordre des cas et des approches alterné, donnent **80 simulations**, sans essais
-de précision supplémentaires. Environ **7,54 GB de snapshots bruts** sont
-conservés avec cette configuration ; cette estimation utilise les pas nominaux.
-Les ressources disponibles doivent couvrir la liste de threads configurée.
-
-Les sorties sont dans `benchmarks/results/weak-scaling/` :
-
-- `runs.csv` : mesures individuelles, dimensions, éléments/nœuds par thread,
-  temps du workflow et compteurs de calcul, analyse et E/S ;
-- configuration, récepteurs, environnement et dossiers de chaque essai ;
-- `figures/weak_scaling_snapshots.svg` et `figures/weak_scaling_sismograms.svg`.
-
-Chaque figure comporte deux panneaux : temps médian `T(p)` et efficacité faible
-`100*T(1)/T(p)`. Chaque approche utilise sa propre référence à un thread ; il
-n'y a pas de division supplémentaire par p. L'idéal est un temps constant et
-une efficacité de 100 %. Ad-hoc est continu, in-situ discontinu. L'abscisse
-précise les threads et le maillage ; les mesures individuelles restent dans le
-CSV. Les figures sont produites après les mesures, sans barres min–max.
-
-L'efficacité porte sur le workflow complet, dont certaines parties restent
-séquentielles : lecture, écritures et analyse Python peuvent augmenter avec les
-données, même si le calcul physique se répartit bien. Pour les sismogrammes,
-le nombre de récepteurs reste fixe : cette courbe évalue surtout le workflow
-avec un solveur croissant, pas une charge sismique constante par thread.
-Les temps seuls ne permettent pas d'attribuer une perte à une cause précise.
-On reste sur une machine à mémoire partagée ; sa bande passante mémoire et son
-stockage ne grandissent pas proportionnellement aux threads. Les limites de
-mesure des caches et des E/S décrites pour le strong scaling s'appliquent aussi.
-Cette étude par agrandissement du domaine complète le modèle demandé à
-l'étape 5 du TP2, qui considère un raffinement à domaine physique fixe.
+Avec `run_all.sh`, les figures se trouvent dans `benchmark/figure/`, sous
+la campagne correspondante. `--resume` reprend au premier essai manquant.
+Les CSV complets des anciennes campagnes permettent de régénérer leurs
+figures de workflow. Pour lancer le nouveau protocole après une ancienne
+série, démarrer une nouvelle série avec `run_all.sh` sans `--resume`.
 
 ## TP3 : visualisation des coupes (PPM et vidéo)
 

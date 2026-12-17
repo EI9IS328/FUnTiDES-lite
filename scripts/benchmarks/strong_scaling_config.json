@@ -1,4 +1,8 @@
 {
+  "protocol": "compute",
+  "timemax": 0.2,
+  "repetitions": 5,
+  "cpu_ids": [],
   "size": 60,
   "threads": [1, 2, 3, 4, 5, 6]
 }
