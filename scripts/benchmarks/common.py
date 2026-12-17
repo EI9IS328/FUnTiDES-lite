@@ -128,6 +128,16 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
+def checkpoint_csv(path, rows):
+    """Keep the last complete CSV visible until its replacement is ready."""
+    if not rows:
+        raise ValueError(f"Sauvegarde vide refusée : {path}")
+    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+        pending = Path(tmp) / path.name
+        write_csv(pending, rows)
+        pending.replace(path)
+
+
 def run_command(command, directory, name, env=None):
     log_path = directory / f"{name}.log"
     with log_path.open("w", encoding="utf-8") as log:
@@ -241,7 +251,7 @@ def check_storage(config, raw_bytes):
     return root
 
 
-def start_campaign(name, config, peak_bytes, info=None):
+def start_campaign(name, config, peak_bytes, info=None, *, resume=False):
     """Keep earlier campaigns intact, including those already tracked by Git."""
     root = check_storage(config, peak_bytes)
     # The suite selects the same unique basename for reports and figures.
@@ -257,13 +267,43 @@ def start_campaign(name, config, peak_bytes, info=None):
         while output.exists() or output.is_symlink():
             index += 1
             output = RESULTS_DIR / f"{name}-{index}"
-    output.mkdir(parents=True)
-    (output / "figures").mkdir()
+    if resume:
+        if not campaign or output.is_symlink() or not output.is_dir():
+            raise ValueError("Reprise impossible sans dossier de campagne valide")
+        for filename in ("config.json", "environment.json", "receivers.txt", "figures"):
+            if (output / filename).is_symlink():
+                raise ValueError(f"Lien symbolique refusé : {output / filename}")
+        previous = json.loads((output / "environment.json").read_text(encoding="utf-8"))
+        saved = json.loads((output / "config.json").read_text(encoding="utf-8"))
+        if saved != config or (output / "receivers.txt").read_bytes() != Path(config["receivers"]).read_bytes():
+            raise ValueError("Configuration ou récepteurs modifiés. Reprise refusée.")
+        keys = ("machine", "cpu_model", "affinity_cpus", "build", "compiler_version",
+                "execution_space", "git_commit", "simulation_environment", "analysis_environment",
+                "python", "numpy", "filesystem", "cache_policy", "timing", "scaling_sha256")
+        changed = [k for k in keys if k not in previous or previous[k] != info[k]]
+        if not info["git_commit"] or not info["machine"]:
+            raise ValueError("Machine ou version Git inconnue. Reprise refusée.")
+        if changed:
+            raise ValueError(f"Reprise incompatible ({', '.join(changed)}). "
+                             "Résultats conservés. Lancer sans --resume pour une nouvelle série.")
+        # Leave unfinished binaries and logs intact, even if a child process survived.
+        print(f"Ancien espace de travail laissé intact : {previous['work_directory']}", flush=True)
+    else:
+        output.mkdir(parents=True)
+    (output / "figures").mkdir(exist_ok=resume)
     work = Path(tempfile.mkdtemp(prefix=output.name + "-", dir=root))
     info = environment(config, work) if info is None else dict(info, work_directory=str(work))
-    shutil.copyfile(config["receivers"], output / "receivers.txt")
-    for filename, data in (("config.json", config), ("environment.json", info)):
-        (output / filename).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    if resume:
+        info["previous_work_directories"] = [*previous.get("previous_work_directories", []),
+                                             previous["work_directory"]]
+        with tempfile.TemporaryDirectory(dir=output) as tmp:
+            path = Path(tmp) / "environment.json"
+            path.write_text(json.dumps(info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            path.replace(output / path.name)
+    else:
+        shutil.copyfile(config["receivers"], output / "receivers.txt")
+        for filename, data in (("config.json", config), ("environment.json", info)):
+            (output / filename).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Mesures dans {output}\nDonnées de travail dans {work}", flush=True)
     return output, work
 

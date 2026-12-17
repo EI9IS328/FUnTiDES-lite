@@ -7,13 +7,9 @@ from pathlib import Path
 import subprocess
 import sys
 
-from common import (cpu_resources, environment, finish_campaign, finish_trial, load_config,
-                    start_campaign, write_csv)
-from estimate_storage import raw_run_bytes
-from strong_scaling import (
-    KINDS, MODES, LIBRARY_THREADS, check_runtime, execute,
-    plot_scaling, process_environment, scaling_summary,
-)
+from common import checkpoint_csv, cpu_resources, environment, finish_campaign, load_config
+from strong_scaling import (LIBRARY_THREADS, check_runtime, plot_scaling, process_environment,
+                            run_trials, scaling_summary)
 
 
 AXES = ("ex", "ey", "ez")
@@ -39,51 +35,26 @@ def plot_results(summary, output, config, plt):
     plot_scaling(summary, output, config, plt, threads, f"{elements} éléments/thread", weak=True)
 
 
-def run_campaign(config, info, plt):
-    sizes = [tuple(c[a] for a in AXES) for c in config["cases"]]
-    interval = config["parameters"]["snap-time-interval"]
-    peak = max(raw_run_bytes(config, size, kind, interval, extra_step=True)
-               for size in sizes for kind in KINDS)
-    output, work = start_campaign("weak-scaling", config, peak, info)
-    analyzer = Path(__file__).resolve().parents[1] / "analyze.py"
-    repetitions = config["repetitions"]
-    count = len(config["cases"]) * repetitions * len(KINDS) * len(MODES)
-    print(f"Weak scaling : {count} simulations ; récepteurs fixes.", flush=True)
-    volume = sum(raw_run_bytes(config, size, "snapshots", interval) for size in sizes) * repetitions
-    print(f"Snapshots et maillages bruts écrits puis supprimés : environ {volume / 1e9:.2f} GB.", flush=True)
-    records = []
-    signatures = {}
-    for kind in KINDS:
-        for repeat in range(1, repetitions + 1):
-            cases = config["cases"] if repeat % 2 else list(reversed(config["cases"]))
-            for case in cases:
-                current = case_config(config, case)
-                p = case["threads"]
-                modes = MODES if repeat % 2 else tuple(reversed(MODES))
-                for mode in modes:
-                    directory = work / f"{kind}-p{p}-run{repeat:02d}-{mode}"
-                    print(f"{kind} ; {p} threads ; maillage={current['size']} ; essai {repeat}/{repetitions} ; {mode}", flush=True)
-                    values, stats, actual_samples = execute(current, kind, mode, p, directory,
-                                                           output / "receivers.txt", analyzer)
-                    rows = stats[kind]["per_snapshot" if kind == "snapshots" else "per_receiver"]
-                    # Mesh sizes change; the temporal sampling and receivers must not.
-                    signature = actual_samples, tuple(row["timestep_index" if kind == "snapshots" else "receiver_index"] for row in rows)
-                    if signatures.setdefault(kind, signature) != signature:
-                        raise ValueError("Les essais n'analysent pas les mêmes pas ou récepteurs")
-                    elements = math.prod(current["size"])
-                    records.append({"data": kind, **case,
-                                    **{key: current["parameters"][key] for key in LENGTHS},
-                                    "element_count": elements, "elements_per_thread": elements // p,
-                                    "node_count": node_count(config, case),
-                                    "nodes_per_thread": node_count(config, case) / p,
-                                    "mode": mode, "repeat": repeat, "samples": actual_samples, **values})
-                    write_csv(output / "runs.csv", records)
-                    finish_trial(directory, output)
+def scaling_cases(config):
+    cases = []
+    for case in config["cases"]:
+        current = case_config(config, case)
+        elements = math.prod(current["size"])
+        nodes = node_count(config, case)
+        cases.append({**case, **{key: current["parameters"][key] for key in LENGTHS},
+                      "element_count": elements, "elements_per_thread": elements // case["threads"],
+                      "node_count": nodes, "nodes_per_thread": nodes / case["threads"]})
+    return cases
+
+
+def run_campaign(config, info, plt, resume=False):
+    configurations = {case["threads"]: case_config(config, case) for case in config["cases"]}
+    output, work, records = run_trials(config, info, scaling_cases(config), configurations, resume)
     summary = scaling_summary(records, weak=True)
-    write_csv(output / "summary.csv", summary)
+    checkpoint_csv(output / "summary.csv", summary)
     figures = output / "figures"
     plot_results(summary, figures, config, plt)
-    finish_campaign(output, work, count)
+    finish_campaign(output, work, len(records))
     print(f"Campagne terminée : {output}\nFigures : {figures}")
     return output
 
@@ -91,6 +62,7 @@ def run_campaign(config, info, plt):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
+    parser.add_argument("--resume", action="store_true", help="Reprendre la campagne de run_all.sh")
     args = parser.parse_args()
     try:
         config_path = args.config.resolve()
@@ -123,7 +95,7 @@ def main():
                     matplotlib=matplotlib.__version__, OMP_NUM_THREADS=threads,
                     simulation_environment={str(p): recorded_settings(p) for p in threads},
                     analysis_environment=recorded_settings(1))
-        run_campaign(config, info, plt)
+        run_campaign(config, info, plt, args.resume)
     except (OSError, ValueError, KeyError, TypeError, IndexError, RuntimeError, ImportError,
             subprocess.SubprocessError) as error:
         parser.exit(1, f"Erreur : {error}\n")

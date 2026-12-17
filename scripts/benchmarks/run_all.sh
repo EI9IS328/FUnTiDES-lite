@@ -155,7 +155,33 @@ for step in "${!campaigns[@]}"; do
     target="$FIGURES_DIR/$name"
     printf '\n[%d/%d] %s\n' "$((step + 1))" "${#campaigns[@]}" "$name"
 
-    if "$resume"; then
+    resume_trials=false
+    if "$resume" && [[ "$campaign" == tp2_strong_scaling || "$campaign" == tp2_weak_scaling ]] &&
+       [[ -f "$output/runs.csv" ]]; then
+        # A complete CSV is sufficient even on a host without CUDA or the original build.
+        if python3 -B - "$SCRIPT_DIR" "$campaign" "$output" "$target" <<'PY'
+from pathlib import Path
+import sys
+
+scripts, campaign, output, target = sys.argv[1:]
+sys.path.insert(0, scripts)
+from strong_scaling import restore_scaling
+
+sys.exit(0 if restore_scaling(Path(output), Path(target), campaign == "tp2_weak_scaling") else 3)
+PY
+        then
+            printf 'Mesures complètes, aucune simulation à relancer.\n'
+            skipped=$((skipped + 1))
+            continue
+        else
+            status=$?
+            if (( status != 3 )); then
+                printf 'Reprise refusée pour %s. Mesures conservées.\n' "$name" >&2
+                exit "$status"
+            fi
+        fi
+        resume_trials=true
+    elif "$resume"; then
         # The CFL figures depend on the TP1 timing reference in this suite.
         if [[ "$campaign" == tp2_scalability ]] &&
            { "$tp1_rerun" || [[ -f "$output/environment.json" &&
@@ -192,7 +218,9 @@ for step in "${!campaigns[@]}"; do
         active_backend=$backend
     fi
 
-    if [[ -e "$output" || -L "$output" || -e "$target" || -L "$target" ]]; then
+    if "$resume_trials"; then
+        [[ ! -e "$target" && ! -L "$target" ]] || fail "Figures déjà publiées mais mesures incomplètes : $name"
+    elif [[ -e "$output" || -L "$output" || -e "$target" || -L "$target" ]]; then
         [[ "$resume" == true ]] || fail "Destination déjà occupée : $name"
         archive=$(mktemp -d -- "$RESULTS_DIR/$name.incomplete.XXXXXXXX")
         if [[ -e "$output" || -L "$output" ]]; then
@@ -213,6 +241,9 @@ for step in "${!campaigns[@]}"; do
         tp3_ppm_formats) args=() ;;
         *) args=("$CONFIG") ;;
     esac
+    if "$resume_trials"; then
+        args+=(--resume)
+    fi
     FUNTIDES_CAMPAIGN="$name" python3 -u "$driver" "${args[@]}"
     campaign_complete "$campaign" "$output" "$output/figures" || fail "Résultats incomplets dans $output"
     publish_figures "$output" "$target"
