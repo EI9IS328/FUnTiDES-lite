@@ -113,10 +113,14 @@ try:
             else:
                 expected.extend(f"snapshot_{step}_{trial}" for step in steps)
     if campaign == "tp2_comparison":
+        if environment.get("tp2_comparison_protocol") == "persistent_outputs":
+            expected[expected.index("speedup")] = "workflow_gain"
         expected.extend(f"peak_evolution_n{config['sizes'][case]}" for case in ("S", "M", "L"))
     reports = ["config.json", "environment.json", "summary.csv"]
     if campaign == "tp1" and environment.get("tp1_protocol") == "offline_statistics":
         reports.append("volume_extrapolation.csv")
+    if campaign == "tp2_comparison" and environment.get("tp2_comparison_protocol") == "persistent_outputs":
+        reports.append("workflow_pairs.csv")
     reports.append("per_field.csv" if campaign == "tp3_quantization" else "runs.csv")
     reports.extend({
         "tp2_comparison": ["validation.csv", "precision.csv", "sampling_validation.csv"],
