@@ -46,6 +46,7 @@ class SemProxyOptions
   std::string ppm_format = "p6";  // p6 (binary) | p3 (text)
   std::string recepteur_file_ = "";
   int quantize_bits = 0;
+  bool quantization_reference = false;
   bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
   bool rle = false;
   bool sismos_rle_only = false;
@@ -86,6 +87,9 @@ class SemProxyOptions
       throw std::runtime_error("quantize-bits must be 0, 8 or 16");
     if (quantize_bits != 0 && outputs == "sismograms")
       throw std::runtime_error("quantize-bits requires snapshot output");
+    if (quantization_reference &&
+        (quantize_bits == 0 || mode != "ad-hoc" || outputs != "snapshots" || rle))
+      throw std::runtime_error("quantization-reference requires ad-hoc snapshots with quantization and no RLE");
     if (rle_adaptive && (quantize_bits == 0 || !rle))
       throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
     if (sismos_rle_only && (mode != "ad-hoc" || outputs == "snapshots"))
@@ -183,6 +187,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.recepteur_file_))(
         "quantize-bits", "Write quantized pressure snapshots with 8 or 16 bits (0 disables)",
         cxxopts::value<int>(o.quantize_bits))(
+        "quantization-reference", "Also save the raw field from the same step for untimed validation",
+        cxxopts::value<bool>(o.quantization_reference))(
         "rle-adaptive", "With --quantize-bits and --rle: write each snapshot "
         "with RLE only when it is smaller than the plain codes",
         cxxopts::value<bool>(o.rle_adaptive))(

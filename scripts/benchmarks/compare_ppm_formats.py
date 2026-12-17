@@ -93,13 +93,15 @@ def plot_summary(summary, sizes, target):
     import matplotlib.pyplot as plt
 
     fig, axes = plt.subplots(1, 3, figsize=(12, 4), layout="constrained")
-    fig.suptitle("Coupes PPM produites pendant la simulation")
+    fig.suptitle("Coupes PPM produites sur l’hôte pendant la simulation")
     for ax, metric, ylabel in zip(axes, ("volume_mb", "production_seconds", "overhead_pct"),
                                  ("Volume (Mo)", "Production des images (s)", "Surcoût total (%)")):
         for setting, style, color in (("p3", "o-", "#2878b5"), ("p6", "s--", "#d66a14")):
-            values = [row["median"] for row in summary
-                      if row["setting"] == setting and row["metric"] == metric]
+            rows = [row for row in summary if row["setting"] == setting and row["metric"] == metric]
+            values = [row["median"] for row in rows]
             ax.plot(sizes, values, style, color=color, label=setting.upper())
+            ax.fill_between(sizes, [r["min"] for r in rows], [r["max"] for r in rows],
+                            color=color, alpha=.16, linewidth=0)
         ax.set(xlabel="Éléments par direction N", ylabel=ylabel, xticks=sizes)
         if metric == "overhead_pct":
             ax.axhline(0, color="0.5", linewidth=0.8)
@@ -117,8 +119,8 @@ def run(config, sizes, out):
     steps = range(0, sample_count(params), params["snap-time-interval"])
     peak = MAX_PPM_BYTES * len(steps)
     info = environment(config, config["storage"]["directory"])
-    info["timing"] = ("Production : sélection et extraction de coupe, rééchantillonnage, "
-                      "colorisation, encodage et écriture jusqu'à fermeture du fichier. "
+    info["timing"] = ("Production sur l'hôte : sélection et extraction de coupe, rééchantillonnage, "
+                      "colorisation, encodage et écriture jusqu'à fermeture du fichier, sans fsync. "
                       "Surcoût total calculé par paire face à la simulation sans sortie.")
     if out is None:
         output, work = start_campaign("tp3-ppm", config, peak, info)

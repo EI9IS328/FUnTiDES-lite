@@ -1,4 +1,4 @@
-"""Measure peak map overhead on all meshes and sampling error on S, M and L.
+"""Measure peak map overhead and sampling error on S, M and L.
 
 python3 scripts/benchmarks/benchmark_peak.py scripts/benchmarks/compare_config.json
 """
@@ -147,9 +147,12 @@ def plot_results(summary, precision, reference, figures):
     sizes = [r["elements"] for r in overhead]
     fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
     ax.plot(sizes, [r["median"] for r in overhead], "o-", color="#2878b5", linewidth=2)
+    ax.fill_between(sizes, [r["min"] for r in overhead], [r["max"] for r in overhead],
+                    color="#2878b5", alpha=.16, linewidth=0, label="Min–max")
     ax.axhline(0, color="0.35", linewidth=.8)
     ax.set(title="Surcoût de la carte d’amplitude maximale", ylabel="Surcoût médian (%)",
            xlabel="Éléments par direction N", xticks=sizes)
+    ax.legend(frameon=False)
     save(fig, ax, "overhead")
 
     fig, ax = plt.subplots(figsize=(7, 4), layout="constrained")
@@ -181,7 +184,7 @@ def run(config):
     help_text = subprocess.check_output([config["executable"], "--help"], text=True)
     if "--peak-pressure" not in help_text:
         raise ValueError("Recompiler semproxy avec la prise en charge de --peak-pressure")
-    sizes = get_sizes(config)
+    sizes = get_sizes(config, CASES)
     params = config["parameters"]
     reference = params["snap-time-interval"]
     snapshot_count = len(range(0, sample_count(params), reference))

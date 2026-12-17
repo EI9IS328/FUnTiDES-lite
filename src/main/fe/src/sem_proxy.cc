@@ -127,8 +127,9 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   process_sismograms_ = opt.outputs != "snapshots";
   quantize_bits_ = opt.quantize_bits;
   rle_adaptive_ = opt.rle_adaptive;
-  is_snapshots_ = opt.is_snapshots_ && !is_in_situ_ && process_snapshots_ &&
-                  quantize_bits_ == 0;
+  // Validation writes raw and quantized versions of the same solver field.
+  is_snapshots_ = opt.quantization_reference ||
+                  (opt.is_snapshots_ && !is_in_situ_ && process_snapshots_ && quantize_bits_ == 0);
   peak_pressure_ = opt.peak_pressure;
   snap_time_interval_ = opt.snap_time_interval_;
   snap_folder_ = opt.snap_folder_;
