@@ -39,6 +39,7 @@ class SemProxyOptions
   bool slice_bin_ = false;
   std::string slice_plane_ = "xy";
   float slice_position_ = -1;
+  std::string ppm_format = "p6";  // p6 (binary) | p3 (text)
   std::string recepteur_file_ = "";
   int quantize_bits = 0;
   bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
@@ -86,6 +87,8 @@ class SemProxyOptions
     const bool slices = is_slices_ || slice_bin_;
     if (slices && slice_plane_ != "xy" && slice_plane_ != "xz" && slice_plane_ != "yz")
       throw std::runtime_error("slice-plane must be xy, xz or yz");
+    if (ppm_format != "p6" && ppm_format != "p3")
+      throw std::runtime_error("ppm-format must be p6 or p3");
     if ((is_snapshots_ || slices || mode == "in-situ" || rle || quantize_bits != 0) &&
         snap_time_interval_ <= 0)
       throw std::runtime_error("snapshot interval must be > 0");
@@ -154,6 +157,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.slice_plane_))(
         "slice-position", "Plane position (negative: domain middle)",
         cxxopts::value<float>(o.slice_position_))(
+        "ppm-format", "PPM encoding of --is-slices images: p6 (binary, default) | p3 (text)",
+        cxxopts::value<std::string>(o.ppm_format))(
         "recepteur", "File containing receiver positions",
         cxxopts::value<std::string>(o.recepteur_file_))(
         "quantize-bits", "Write quantized pressure snapshots with 8 or 16 bits (0 disables)",

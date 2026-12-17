@@ -62,16 +62,25 @@ inline void bracket(const std::vector<float>& axis, float c, int& i, float& t)
   t = std::min(std::max(t, 0.f), 1.f);
 }
 
+// Appends the decimal text of a byte (0..255) without iostream formatting.
+inline void appendByte(std::string& s, uint8_t v)
+{
+  if (v >= 100) s += char('0' + v / 100);
+  if (v >= 10) s += char('0' + (v / 10) % 10);
+  s += char('0' + v % 10);
+}
+
 }  // namespace ppm_detail
 
-// Writes a PPM (P6) image of a 2D slice. Nodes are assumed to form a regular
+// Writes a PPM image of a 2D slice: binary P6 (default) or text P3. 
+//Nodes are assumed to form a regular
 // Cartesian grid (u,v). Each pixel is bilinearly interpolated from the four
 // surrounding nodes; a grid lookup replaces the former search over all nodes,
 // so the cost is O(pixels + nodes) instead of O(pixels * nodes).
 // If the nodes do not form a full grid, the nearest node is used (slow path).
 inline void writeSlicePPM(const std::string& path,
                           const std::vector<SliceNode>& nodes,
-                          int width, int height)
+                          int width, int height, bool binary = true)
 {
   float umin = nodes[0].u, umax = umin;
   float vmin = nodes[0].v, vmax = vmin;
@@ -126,6 +135,30 @@ inline void writeSlicePPM(const std::string& path,
   }
 
   std::ofstream out(path, std::ios::binary);
-  out << "P6\n" << width << " " << height << "\n255\n";
-  out.write(reinterpret_cast<const char*>(image.data()), image.size() * 3);
+  if (binary)
+  {
+    // P6: three raw bytes per pixel.
+    out << "P6\n" << width << " " << height << "\n255\n";
+    out.write(reinterpret_cast<const char*>(image.data()), image.size() * 3);
+  }
+  else
+  {
+    // P3: the same pixels as decimal text, one image row per line.
+    out << "P3\n" << width << " " << height << "\n255\n";
+    std::string line;
+    line.reserve(size_t(width) * 12);
+    for (int row = 0; row < height; ++row)
+    {
+      line.clear();
+      for (int col = 0; col < width; ++col)
+      {
+        const RGB& c = image[size_t(row) * width + col];
+        ppm_detail::appendByte(line, c.r); line += ' ';
+        ppm_detail::appendByte(line, c.g); line += ' ';
+        ppm_detail::appendByte(line, c.b); line += ' ';
+      }
+      line += '\n';
+      out.write(line.data(), line.size());
+    }
+  }
 }

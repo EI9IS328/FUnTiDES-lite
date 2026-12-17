@@ -204,6 +204,7 @@ class SEMproxy
   bool slice_bin_ = false;
   std::string slice_plane_;
   float slice_position_ = -1;
+  bool ppm_binary_ = true;  // P6 when true, P3 otherwise
   std::vector<int> slice_nodes_;
   std::vector<float> slice_pressures_;
 
