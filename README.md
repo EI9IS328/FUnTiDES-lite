@@ -95,100 +95,92 @@ ne sont pas déplacés. `scripts/benchmarks/snapshot_stats.py` est l'ancien outi
 CSV : il est conservé sans adaptation et ne lit pas le nouveau format binaire.
 Les statistiques binaires utilisent `scripts/analyze.py`.
 
-## Lancement complet des mesures TP2
+## Campagne de mesures TP1, TP2 et TP3
 
-Depuis la racine, après activation de votre environnement Python :
+Depuis la racine du projet, activer l'environnement Python contenant NumPy et
+Matplotlib. La compilation utilise CMake avec `--fresh`, Make, un compilateur
+C++ et le sous-module Kokkos. Pour les campagnes CUDA, prévoir un GPU NVIDIA,
+`nvidia-smi` et le toolkit CUDA. Au CREMI, le lanceur sélectionne le toolkit
+`/usr/local/cuda-13.0` s'il est installé, avec les mêmes options de compilation
+Release que `build.sh`.
 
-```sh
-bash scripts/benchmarks/run_tp2.sh
-```
-
-Le script ne prend aucun argument. La campagne complète nécessite CMake avec
-l'option `--fresh`, Make, un compilateur C++, NumPy/Matplotlib, le sous-module
-Kokkos, le toolkit
-CUDA (`nvcc`) et un GPU NVIDIA accessible (`nvidia-smi`). Il vérifie les
-prérequis, les chemins des exécutables dans les quatre JSON et les ressources
-CPU avant le nettoyage. Aucune dépendance n'est installée automatiquement.
-
-Il supprime `build/` **une seule fois, au début**, compile `semproxy` en
-Release/Kokkos/OpenMP, puis exécute strong scaling et weak scaling. Il
-reconfigure ensuite **le même dossier `build/`** avec `cmake --fresh` pour
-Release/Kokkos/CUDA, recompile, puis lance la comparaison ad-hoc/in-situ et les
-extrema CPU/GPU. `--fresh` réinitialise le cache et les métadonnées CMake pour
-changer de compilateur ; le dossier `build/` n'est pas supprimé une deuxième
-fois. Il n'y a aucun sous-dossier de compilation `build/openmp/` ou
-`build/cuda/` ; les quatre JSON utilisent `../../build/bin/semproxy`.
-Les campagnes sont successives ; une erreur interrompt le lancement.
-Compilation, nettoyage et contrôles sont hors des chronomètres des mesures.
-À la fin, `build/bin/semproxy` utilise CUDA. Aucun fichier CMake n'est modifié.
-
-Les paramètres restent dans les quatre JSON de `scripts/benchmarks/`. Pour le workflow
-CUDA, `OMP_NUM_THREADS` est conservé s'il est défini, sinon il vaut 1 ; les
-bibliothèques numériques sont limitées à un thread. Les pilotes strong/weak
-définissent leurs pools de simulation. Chaque campagne OpenMP réalise 30 essais
-avec 200 pas et cinq répétitions pour chacun des six nombres de threads.
-Le strong scaling conserve le maillage `60 × 60 × 60`. Le weak scaling
-conserve 8 000 éléments par thread. L'estimation du pic brut se calcule avec
-`python3 scripts/benchmarks/estimate_tp2_storage.py`.
-
-**Après chaque essai ad-hoc analysé, contrôlé et enregistré dans les CSV**, seuls
-ses `snapshots/snapshot_<pas>.bin` et `snapshots/mesh.bin`, ou son `sismos.bin`,
-sont supprimés. Pour les
-essais chronométrés de `compare.py`, le contrôle de la paire ad-hoc/in-situ
-précède la suppression. Les JSON, CSV, configurations, logs et figures restent
-disponibles. Un échec avant cette étape conserve les binaires pour diagnostic.
-Le nettoyage est hors des chronomètres et les volumes enregistrés restent les
-volumes réellement **écrits**, pas le volume restant après suppression.
-Les figures TP2 utilisent les statistiques et mesures conservées ; pour refaire
-une autre analyse des champs bruts ou une visualisation spatiale, il faudra
-relancer la simulation.
-
-Avant chaque essai, le pilote contrôle le volume actuel de `build/` et des
-dossiers des quatre campagnes, ajoute le brut prévu et **1 GB de réserve**
-pour les nouveaux rapports et la gestion du stockage, puis refuse de lancer
-l'essai si le total dépasse **20 GB** ou si l'espace libre ne suffit pas.
-Le contrôle du brut prévoit un pas supplémentaire pour les arrondis float32.
-Le lanceur vérifie aussi le pic nominal avant son nettoyage initial.
-Ces contrôles sont prévisionnels, sans quota du système de fichiers : une autre
-application qui remplit le disque peut encore provoquer une erreur d'écriture.
-
-Les quatre dossiers de sortie sont fixes, sans date :
-
-```text
-benchmarks/results/
-├── strong-scaling/
-├── weak-scaling/
-├── ad-hoc-vs-in-situ-cuda/
-└── extrema-cpu-vs-gpu/
-```
-
-Chaque dossier contient `figures/`, ses CSV, sa configuration, l'environnement
-et les fichiers des essais. **À chaque relance, l'ancienne campagne concernée
-est entièrement remplacée juste avant sa nouvelle exécution.** Ses anciens
-fichiers sont supprimés pour éviter de mélanger des essais de configurations
-différentes. Les nouveaux résultats restent disponibles après l'exécution.
-Les autres dossiers de résultats sont conservés. Les noms restent fixes.
-Le lanceur refuse les liens symboliques pour `build/`, `results/` et les
-quatre dossiers ciblés. Lancés directement, les scripts Python refusent aussi
-un dossier de campagne déjà existant.
-
-Pour estimer le stockage avant de lancer, sans GPU ni compilation :
+Les paramètres partagés sont dans `scripts/benchmarks/config.json`. Les tailles
+de référence sont S = 20, M = 60 et L = 120 éléments par direction. Vérifier la
+VRAM, le système de fichiers de travail et les tailles sur la machine du
+rapport, avec un build CUDA Release à jour. Le pilote VRAM enregistre le pic
+observé pour le processus à chaque taille. Un essai trop court ou une mesure
+indisponible peut donner une case vide.
 
 ```sh
-python3 scripts/benchmarks/estimate_tp2_storage.py
+python3 scripts/benchmarks/benchmark_protocol.py scripts/benchmarks/config.json --study vram
 ```
 
-Cet outil lit les quatre JSON et affiche une ligne par configuration : volume
-cumulé des snapshots et sismogrammes écrits, leur total, et le pic brut
-temporaire. Le volume des snapshots inclut les maillages, chacun écrit une
-fois par essai ad-hoc. La somme des volumes écrits inclut les répétitions et les sorties
-de précision de `compare.py` ; elle peut dépasser 20 GB puisque les binaires
-sont supprimés progressivement. Le pic global est le maximum des quatre pics,
-pas leur somme. Les pics bruts excluent JSON, CSV, logs, figures et `build/`,
-qui sont pris en compte par les contrôles pendant l'exécution.
-Le zéro de la campagne CPU/GPU signifie zéro donnée brute ; ses statistiques
-et figures occupent aussi du stockage. Les arrondis float32 du simulateur
-peuvent légèrement modifier le nombre réel de pas et le volume.
+Démarrer une série depuis la racine :
+
+```sh
+bash scripts/benchmarks/run_all.sh
+```
+
+Le lanceur nettoie `build/` au début d'une nouvelle série et compile d'abord
+CUDA. Il utilise le même dossier avec `cmake --fresh` en passant à OpenMP.
+Voici l'ordre avec les configurations fournies :
+
+| Ordre | Dossier de campagne | Backend | Simulations |
+|---:|---|---|---:|
+| 1 | `tp1` | CUDA | 35 |
+| 2 | `tp2_comparison` | CUDA | 143 |
+| 3 | `tp2_cpu_gpu` | CUDA | 70 |
+| 4 | `tp2_scalability` | CUDA | 70 |
+| 5 | `tp2_slices` | CUDA | 70 |
+| 6 | `tp2_histogram` | CUDA | 33 |
+| 7 | `tp3_compression` | CUDA | 165 |
+| 8 | `tp3_quantization` | CUDA | 6 |
+| 9 | `tp3_peak_pressure` | CUDA | 33 |
+| 10 | `tp3_ppm_formats` | CUDA | 45 |
+| 11 | `tp2_strong_scaling` | OpenMP | 30 |
+| 12 | `tp2_weak_scaling` | OpenMP | 30 |
+| | Total | | **730** |
+
+Les références et essais de précision sont compris. Les essais OpenMP
+mesurent 200 pas chacun. Pour la comparaison des extrema, les deux traitements
+sont mesurés dans une simulation CUDA. La durée réelle dépend de la machine.
+Le lanceur affiche la durée de chaque campagne exécutée et celle du lancement.
+
+Après interruption, relancer la dernière série depuis la même machine et avec
+les mêmes paramètres :
+
+```sh
+bash scripts/benchmarks/run_all.sh --resume
+```
+
+Le lanceur saute les campagnes terminées. Il peut vérifier et réutiliser le
+build du premier backend restant. Le strong et le weak scaling reprennent aux
+essais manquants si la configuration, la machine et le binaire sont
+compatibles. Leurs figures manquantes peuvent être régénérées depuis un CSV
+complet. Pour les autres campagnes interrompues, le lanceur archive les
+mesures partielles et rejoue la campagne concernée. Le modèle CFL utilise la
+référence TP1 de la même série. Si cette référence est relancée pendant la
+reprise, la campagne CFL est aussi relancée.
+
+Les mesures et métadonnées sont dans `benchmarks/results/<campagne>/`. Les
+figures publiées sont dans `benchmark/figure/<campagne>/`. Les nouvelles
+séries reçoivent un suffixe numérique lorsqu'il existe déjà des résultats.
+Conserver les CSV, JSON, configurations et figures de la série utilisée dans
+le rapport. Les données binaires temporaires sont retirées après validation
+par les pilotes. Le volume mesuré correspond aux données écrites pendant
+l'essai. Une interruption peut laisser des fichiers dans le dossier de
+travail indiqué dans `environment.json`.
+
+`storage.directory` fixe le répertoire de travail et `storage.budget_gb` le
+budget des pilotes. Le TP1 dispose d'une estimation sans GPU :
+
+```sh
+python3 scripts/benchmarks/estimate_storage.py scripts/benchmarks/config.json
+```
+
+Le script `run_tp2.sh` reste disponible pour enchaîner ses quatre études
+historiques. Lancé directement, il exécute les deux scalings OpenMP, puis les
+comparaisons ad-hoc / in-situ et des extrema avec CUDA.
 
 ## Format binaire des snapshots : maillage partagé
 

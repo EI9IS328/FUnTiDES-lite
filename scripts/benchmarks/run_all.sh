@@ -26,11 +26,12 @@ for path in "$PROJECT_ROOT/benchmark" "$PROJECT_ROOT/benchmarks" "$FIGURES_DIR" 
     fi
 done
 
-campaigns=(tp2_strong_scaling tp2_weak_scaling tp1 tp2_comparison tp2_cpu_gpu
-           tp2_scalability tp2_slices tp2_histogram tp3_compression tp3_quantization tp3_peak_pressure
-           tp3_ppm_formats)
-drivers=(strong_scaling weak_scaling benchmark compare compare scalability_model compare_slices
-         benchmark_histogram benchmark_compression benchmark_quantization benchmark_peak compare_ppm_formats)
+campaigns=(tp1 tp2_comparison tp2_cpu_gpu tp2_scalability tp2_slices tp2_histogram
+           tp3_compression tp3_quantization tp3_peak_pressure tp3_ppm_formats
+           tp2_strong_scaling tp2_weak_scaling)
+drivers=(benchmark compare compare scalability_model compare_slices benchmark_histogram
+         benchmark_compression benchmark_quantization benchmark_peak compare_ppm_formats
+         strong_scaling weak_scaling)
 
 mkdir -p -- "$FIGURES_DIR" "$RESULTS_DIR"
 # Use a writable lock file so exclusive locking also works on NFS.
@@ -158,6 +159,7 @@ skipped=0
 executed=0
 tp1_rerun=false
 tp1="$RESULTS_DIR/tp1$suffix"
+suite_start=$SECONDS
 for step in "${!campaigns[@]}"; do
     campaign=${campaigns[step]}
     name="$campaign$suffix"
@@ -214,17 +216,26 @@ PY
         printf 'Script introuvable : %s\n' "$driver" >&2
         exit 1
     fi
+    case "$campaign" in
+        tp2_strong_scaling|tp2_weak_scaling) backend=openmp ;;
+        *) backend=cuda ;;
+    esac
     if [[ -z "$active_backend" ]]; then
         # The argument has been consumed and the TP2 script only runs setup when sourced.
         source "$SCRIPT_DIR/run_tp2.sh"
-        clean_build
-    fi
-    backend=cuda
-    if (( step < 2 )); then
-        backend=openmp
+        if [[ "$backend" == cuda ]]; then
+            check_cuda
+        fi
+        if ! "$resume"; then
+            clean_build
+        fi
     fi
     if [[ "$active_backend" != "$backend" ]]; then
-        build_backend "$backend"
+        # During a resume, keep a matching build so its executable and
+        # libraries can still satisfy the scaling driver's fingerprint.
+        if ! "$resume" || [[ -n "$active_backend" ]] || ! reuse_backend "$backend"; then
+            build_backend "$backend"
+        fi
         active_backend=$backend
     fi
 
@@ -254,9 +265,13 @@ PY
     if "$resume_trials"; then
         args+=(--resume)
     fi
+    campaign_start=$SECONDS
     FUNTIDES_CAMPAIGN="$name" python3 -u "$driver" "${args[@]}"
     campaign_complete "$campaign" "$output" "$output/figures" || fail "Résultats incomplets dans $output"
     publish_figures "$output" "$target"
+    elapsed=$((SECONDS - campaign_start))
+    printf 'Durée de %s : %dh %02dmin %02ds\n' "$name" \
+        "$((elapsed / 3600))" "$((elapsed / 60 % 60))" "$((elapsed % 60))"
     if [[ "$campaign" == tp1 ]]; then
         tp1_rerun=true
     fi
@@ -265,3 +280,6 @@ done
 
 printf '\n%d campagnes exécutées, %d déjà terminées.\nMesures : %s\nFigures : %s\n' \
     "$executed" "$skipped" "$RESULTS_DIR" "$FIGURES_DIR"
+elapsed=$((SECONDS - suite_start))
+printf 'Durée de ce lancement : %dh %02dmin %02ds\n' \
+    "$((elapsed / 3600))" "$((elapsed / 60 % 60))" "$((elapsed % 60))"
