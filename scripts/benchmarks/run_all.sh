@@ -101,6 +101,8 @@ try:
     if campaign in ("tp2_strong_scaling", "tp2_weak_scaling") and config.get("protocol") == "compute":
         expected = ["weak_scaling" if campaign == "tp2_weak_scaling" else "strong_scaling"]
     if campaign == "tp1":
+        if environment.get("tp1_protocol") == "offline_statistics":
+            expected = ["workflow_times", "io_share", "write_persistence", "volume_model"]
         params = config["parameters"]
         steps = range(0, sample_count(params), params["snap-time-interval"])
         for case in ("S", "M", "L"):
@@ -113,6 +115,8 @@ try:
     if campaign == "tp2_comparison":
         expected.extend(f"peak_evolution_n{config['sizes'][case]}" for case in ("S", "M", "L"))
     reports = ["config.json", "environment.json", "summary.csv"]
+    if campaign == "tp1" and environment.get("tp1_protocol") == "offline_statistics":
+        reports.append("volume_extrapolation.csv")
     reports.append("per_field.csv" if campaign == "tp3_quantization" else "runs.csv")
     reports.extend({
         "tp2_comparison": ["validation.csv", "precision.csv", "sampling_validation.csv"],

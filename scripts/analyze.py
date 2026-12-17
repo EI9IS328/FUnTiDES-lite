@@ -74,14 +74,20 @@ def analyze_snapshots(directory, dt):
     )
     if not paths:
         raise ValueError(f"No snapshot_<step>.bin files found in {directory}")
-    node_count = len(load_mesh(directory / "mesh.bin"))
+    coordinates = load_mesh(directory / "mesh.bin", check_finite=False)
     read_seconds = perf_counter() - start_read
-    analysis_seconds = 0.0
+    start_analysis = perf_counter()
+    if not np.all(np.isfinite(coordinates)):
+        raise ValueError(f"Nonfinite mesh coordinates: {directory / 'mesh.bin'}")
+    node_count = len(coordinates)
+    del coordinates
+    analysis_seconds = perf_counter() - start_analysis
     results = []
     extrema = None
     for path in paths:
         start_read = perf_counter()
-        pressures = load_snapshot(path, node_count)
+        # pressure_statistics checks finite values in the analysis phase.
+        pressures = load_snapshot(path, node_count, check_finite=False)
         read_seconds += perf_counter() - start_read
 
         start_analysis = perf_counter()

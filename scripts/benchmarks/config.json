@@ -1,7 +1,7 @@
 {
   "executable": "../../build/bin/semproxy",
   "receivers": "../../receivers.txt",
-  "repetitions": 3,
+  "repetitions": 5,
   "parameters": {
     "order": 2,
     "lx": 2000,
@@ -19,12 +19,8 @@
   "additional_sizes": [
     30,
     40,
-    50,
-    70,
     80,
-    90,
-    100,
-    110
+    100
   ],
   "storage": {
     "directory": "/net/travail",
