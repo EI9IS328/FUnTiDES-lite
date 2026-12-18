@@ -100,6 +100,12 @@ class SEMproxy
   void initSlices(const SemProxyOptions& opt);
 
   void initSnapshots(const SemProxyOptions& opt);
+  
+  void initPpm(const SemProxyOptions& opt);
+
+  void savePPM(int indexTimeSample);
+
+  void colorMap(float v, int& r, int& g, int& b);
 
   void loadReceivers(const SemProxyOptions& opt);
 
@@ -254,6 +260,14 @@ class SEMproxy
   arrayReal pnMedians;
   float wave_speed = -1.0f;
   bool is_statistics_ = false;
+
+  bool ppm_ = false;
+  int ppm_interval_ = 50;
+  std::string ppm_format_ = "P3";
+  int ppm_width_ = 400;
+  int ppm_height_ = 0;
+  std::string ppm_folder_ = "ppm";
+  std::vector<int> ppm_nodes_;
 
   void init_source();
   

@@ -60,6 +60,12 @@ class SemProxyOptions
   std::string metrics_csv = "";  
   std::string run_label = "";    
 
+  bool ppm = false;
+  int ppm_interval = 50;
+  std::string ppm_format = "P3";
+  int ppm_width = 400;
+  std::string ppm_folder = "ppm";
+
   void validate() const
   {
     if (snapshots && snap_interval <= 0)
@@ -221,10 +227,16 @@ class SemProxyOptions
         "metrics-csv", "Append the run metrics as one row of this CSV file",
         cxxopts::value<std::string>(o.metrics_csv))(
         "run-label", "Free label stored in the metrics (e.g. benchmark case)",
-        cxxopts::value<std::string>(o.run_label));
-        // "ppm", "Calculate PPM imgs",
-        // cxxopts::value<std::string>(o.ppm))(
-        // "ppm_time_interval", "Time interval between the computation of 2 PPM imgs",
-        // cxxopts::value<std::string>(o.ppm_time_interval));
+        cxxopts::value<std::string>(o.run_label))(
+        "ppm", "Calculate PPM imgs",
+        cxxopts::value<bool>(o.ppm))(
+        "ppm_interval", "Time interval between the computation of 2 PPM imgs",
+        cxxopts::value<int>(o.ppm_interval))(
+        "ppm-format", "PPM format (P3,P6)",
+        cxxopts::value<std::string>(o.ppm_format))(
+        "ppm-width", "Width of PPM",
+        cxxopts::value<int>(o.ppm_width))(
+        "ppm-folder", "Output of PPM",
+        cxxopts::value<std::string>(o.ppm_folder));
   }
 };

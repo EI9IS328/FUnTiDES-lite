@@ -145,6 +145,7 @@ SEMproxy::SEMproxy(const SemProxyOptions& opt)
   initSnapshots(opt);
   initSlices(opt);
   initInsitu(opt);
+  initPpm(opt);
 
   std::cout << "Number of node is " << m_mesh->getNumberOfNodes() << std::endl;
   std::cout << "Number of element is " << m_mesh->getNumberOfElements()
@@ -246,6 +247,10 @@ void SEMproxy::run()
     if (insitu_field_on_ && indexTimeSample % insitu_interval_ == 0)
     {
       insituField(indexTimeSample);
+    }
+
+    if (ppm_ && indexTimeSample % ppm_interval_ == 0) {
+      savePPM(indexTimeSample);
     }
 
     // ---- Pression aux récepteurs ----
@@ -1393,4 +1398,88 @@ void SEMproxy::saveSlice(int indexTimeSample)
 
   slice_count_++;
   slice_bytes_ += slice_host_.size() * sizeof(float);
+}
+
+void SEMproxy::initPpm(const SemProxyOptions& opt) {
+  ppm_ = opt.ppm;
+  if (!ppm_) return;
+  ppm_interval_ = opt.ppm_interval > 0 ? opt.ppm_interval : 10;
+  ppm_format_ = opt.ppm_format;
+  ppm_width_ = opt.ppm_width;
+  ppm_height_ = std::max(1L, std::lround(ppm_width_ * domain_size_[1] / domain_size_[0]));
+  ppm_folder_ = opt.ppm_folder;
+  ppm_nodes_.assign(ppm_width_ * ppm_height_, -1);
+  std::filesystem::create_directories(ppm_folder_);
+
+  const int nbNodes = m_mesh->getNumberOfNodes();
+  const double target = 0.5 * domain_size_[2];
+  double best = 0.0, bestDist = 1e300;
+  for (int n = 0; n < nbNodes; n++) {
+    const double z = std::round(m_mesh->nodeCoord(n, 2) * 1000.0) / 1000.0;
+    const double d = std::fabs(z - target);
+    if (d < bestDist) { bestDist = d; best = z; }
+  }
+
+  const int W = ppm_width_;
+  const int H = ppm_height_;
+  for (int n = 0; n < nbNodes; n++) {
+    const double z = std::round(m_mesh->nodeCoord(n, 2) * 1000.0) / 1000.0;
+    if (z != best) continue;
+    const float x = m_mesh->nodeCoord(n, 0);
+    const float y = m_mesh->nodeCoord(n, 1);
+    const int i = std::lround(x / domain_size_[0] * (W - 1));
+    const int j = std::lround(y / domain_size_[1] * (H - 1));
+    if (i < 0 || i >= W || j < 0 || j >= H) continue;
+    ppm_nodes_[(H - 1 - j) * W + i] = n;
+  }
+  std::cout << "PPM enabled: " << W << "x" << H << " every " << ppm_interval_
+            << " iterations, plane z = " << best << " -> " << ppm_folder_ << std::endl;
+}
+
+void SEMproxy::savePPM(int indexTimeSample) {
+#ifdef USE_KOKKOS
+  Kokkos::fence();
+#endif
+  const int W = ppm_width_;
+  const int H = ppm_height_;
+
+  float vmax = 0.0f;
+  for (int p = 0; p < W * H; p++) {
+    const int n = ppm_nodes_[p];
+    if (n >= 0) vmax = std::max(vmax, std::fabs(static_cast<float>(pnGlobal(n, i1))));
+  }
+  if (vmax == 0.0f) vmax = 1.0f;
+
+  std::vector<unsigned char> img(static_cast<size_t>(W) * H * 3, 0);
+  for (int p = 0; p < W * H; p++) {
+    const int n = ppm_nodes_[p];
+    int r = 0, g = 0, b = 0;
+    if (n >= 0) colorMap(pnGlobal(n, i1) / vmax, r, g, b);
+    img[3 * p] = r; img[3 * p + 1] = g; img[3 * p + 2] = b;
+  }
+
+  char name[256];
+  std::snprintf(name, sizeof(name), "%s/ppm_%05d.ppm", ppm_folder_.c_str(), indexTimeSample);
+  if (ppm_format_ == "P3") {
+    std::ofstream f(name);
+    f << "P3\n" << W << " " << H << "\n255\n";
+    for (int p = 0; p < W * H; p++)
+      f << int(img[3 * p]) << " " << int(img[3 * p + 1]) << " " << int(img[3 * p + 2]) << "\n";
+  } else {
+    std::ofstream f(name, std::ios::binary);
+    f << "P6\n" << W << " " << H << "\n255\n";
+    f.write(reinterpret_cast<const char*>(img.data()), img.size());
+  }
+}
+
+void SEMproxy::colorMap(float v, int& r, int& g, int& b) {
+  if (v < -1) v = -1;
+  if (v > 1) v = 1;
+  if (v < 0) {
+    const int c = std::lround(255 * (1 + v));
+    r = c; g = c; b = 255;
+  } else {
+    const int c = std::lround(255 * (1 - v));
+    r = 255; g = c; b = c;
+  }
 }
