@@ -58,6 +58,10 @@ check_cuda() {
     gpu_names=$(nvidia-smi --query-gpu=name --format=csv,noheader)
     [[ -n "$gpu_names" ]] || fail "Aucun GPU NVIDIA détecté pour les campagnes CUDA."
     printf 'GPU détecté(s) :\n%s\n' "$gpu_names"
+    # This application uses one GPU. Respect a device selected by the caller.
+    export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES-0}"
+    [[ "$CUDA_VISIBLE_DEVICES" != *,* ]] || fail "Sélectionner un seul GPU dans CUDA_VISIBLE_DEVICES."
+    printf 'GPU sélectionné : CUDA_VISIBLE_DEVICES=%s\n' "$CUDA_VISIBLE_DEVICES"
 }
 
 # Fixed numerical-library settings; scaling scripts set their own simulation pools.

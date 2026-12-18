@@ -248,7 +248,10 @@ int main(int argc, char *argv[])
     if (result.count("help"))
     {
       std::cout << options.help() << std::endl;
-      exit(0);
+#ifdef USE_KOKKOS
+      Kokkos::finalize();
+#endif
+      return 0;
     }
 
     try
