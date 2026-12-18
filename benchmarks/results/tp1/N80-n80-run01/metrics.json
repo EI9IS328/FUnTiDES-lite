@@ -1,0 +1,73 @@
+{
+  "simulation": {
+    "outputs": "both",
+    "execution_space": "Cuda",
+    "node_count": 4173281,
+    "element_count": 512000,
+    "order": 2,
+    "dt_seconds": 0.0010000000474974513,
+    "sample_count": 1499,
+    "simulated_time_seconds": 1.4990000711986795,
+    "snapshot_interval": 20,
+    "snapshot_count": 75,
+    "receiver_count": 4,
+    "total_seconds": 19.382856935,
+    "phase_timers": true,
+    "initialization_seconds": 0.261998578,
+    "compute_seconds": 2.725762692000004,
+    "snapshot_write_seconds": 16.309034777,
+    "sismogram_write_seconds": 0.00465828,
+    "mesh_write_seconds": 0.519146045,
+    "fsync_outputs": true,
+    "snapshot_fsync_seconds": 0.07658294600000001,
+    "mesh_fsync_seconds": 0.000486591,
+    "sismogram_fsync_seconds": 0.000694358,
+    "mesh_mb": 50.079372,
+    "snapshot_mb": 1302.0636719999989,
+    "sismogram_mb": 0.029988
+  },
+  "ad_hoc": {
+    "statistics": {
+      "snapshots": {
+        "read_seconds": 11.901168722994043,
+        "analysis_seconds": 0.9267413719935576
+      },
+      "sismograms": {
+        "read_seconds": 0.00034974699883605354,
+        "analysis_seconds": 0.00011199499931535684
+      },
+      "output_file": {
+        "write_seconds": 0.0010192420013481751,
+        "fsync_seconds": 0.0014975419999245787,
+        "size_mb": 0.029285
+      }
+    },
+    "visualization": {
+      "snapshots": {
+        "read_seconds": null,
+        "preparation_seconds": null,
+        "render_seconds": null
+      },
+      "sismograms": {
+        "read_seconds": null,
+        "preparation_seconds": null,
+        "render_seconds": null
+      }
+    },
+    "workflow": {
+      "workflow_seconds": 32.408234814000025,
+      "statistics_analysis_seconds": 0.9268533669928729,
+      "io_seconds": 28.29248883099288,
+      "io_compute_ratio": 10.37965957712684,
+      "io_share_percent": 87.30030806482189,
+      "total_mb": 1302.0936599999989,
+      "theoretical_snapshot_mb": 1302.063672,
+      "theoretical_sismogram_mb": 0.029988,
+      "snapshot_write_gbps": 0.07983695478019637,
+      "snapshot_read_gbps": 0.10940637027389621
+    }
+  },
+  "in_situ": null,
+  "extrema_comparison": null,
+  "rle": null
+}

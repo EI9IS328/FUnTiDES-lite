@@ -1,0 +1,43 @@
+{
+  "simulation": {
+    "outputs": "snapshots",
+    "execution_space": "Cuda",
+    "node_count": 4173281,
+    "element_count": 512000,
+    "order": 2,
+    "dt_seconds": 0.0012499999720603228,
+    "sample_count": 1200,
+    "simulated_time_seconds": 1.4999999664723873,
+    "snapshot_interval": 16,
+    "snapshot_count": 75,
+    "receiver_count": 0,
+    "total_seconds": 13.868568149,
+    "phase_timers": true,
+    "initialization_seconds": 0.164029864,
+    "compute_seconds": 1.3663130380000086,
+    "snapshot_write_seconds": 12.268997140000002,
+    "sismogram_write_seconds": 0,
+    "mesh_write_seconds": 0.51918893300000002,
+    "fsync_outputs": true,
+    "snapshot_fsync_seconds": 0.06509885700000001,
+    "mesh_fsync_seconds": 0.00046194699999999999,
+    "sismogram_fsync_seconds": null,
+    "mesh_mb": 50.079371999999999,
+    "snapshot_mb": 1302.0636719999989,
+    "sismogram_mb": 0
+  },
+  "ad_hoc": {
+    "statistics": {
+      "snapshots": {"read_seconds": null, "analysis_seconds": null},
+      "sismograms": {"read_seconds": null, "analysis_seconds": null},
+      "output_file": {"write_seconds": null, "fsync_seconds": null, "size_mb": null}
+    },
+    "visualization": {
+      "snapshots": {"read_seconds": null, "preparation_seconds": null, "render_seconds": null},
+      "sismograms": {"read_seconds": null, "preparation_seconds": null, "render_seconds": null}
+    }
+  },
+  "in_situ": null,
+  "extrema_comparison": null,
+  "rle": null
+}

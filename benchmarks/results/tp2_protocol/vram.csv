@@ -1,0 +1,4 @@
+case,size,gpu_uuid,gpu,gpu_total_mib,observed_peak_mib,target_interval_seconds,polls,median_poll_gap_seconds,samples
+S,20,,,,,0.2,2,0.20008393299940508,0
+M,60,GPU-95b674c7-1bdb-45dc-cec6-72d0b8978806,NVIDIA RTX 4000 Ada Generation,20475,164,0.2,4,0.20005924500037509,3
+L,120,GPU-95b674c7-1bdb-45dc-cec6-72d0b8978806,NVIDIA RTX 4000 Ada Generation,20475,164,0.2,27,0.200058321999677,26
