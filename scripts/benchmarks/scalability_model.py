@@ -15,10 +15,10 @@ from ctypes import c_float
 import json
 import math
 from pathlib import Path
-from statistics import fmean, median
+from statistics import fmean
 
-from common import (check_storage, environment, finish_campaign, finish_trial,
-                    get_sizes, load_config, run_command, start_campaign, summarize, write_csv)
+from common import (checkpoint_csv, check_storage, environment, finish_campaign, finish_trial,
+                    get_sizes, load_config, probe, run_command, start_campaign, summarize, write_csv)
 from compare import command
 from estimate_storage import sample_count, snapshot_storage_bytes
 
@@ -55,7 +55,7 @@ def tp1_reference(folder, config, info):
         times = [float(r["compute_seconds"]) for r in trials]
         if not all(math.isfinite(t) and t > 0 for t in times):
             raise ValueError(f"Temps TP1 invalide pour {case}")
-        results[n] = median(times)
+        results[n] = summarize(times)
     return results
 
 
@@ -93,9 +93,10 @@ def measure(config, spec, directory):
     params = {**config["parameters"], "dt": spec["dt_seconds"]}
     args = command({**config, "parameters": params}, spec["elements"], "snapshots",
                    "ad-hoc", spec["snapshot_interval"], None)
-    run_command(args, directory, "simulation")
+    run_command([*args, "--fsync-outputs"], directory, "simulation")
     sim = read_json(directory / "metrics.json")["simulation"]
     expected = {"outputs": "snapshots", "receiver_count": 0, "node_count": spec["nodes"],
+                "fsync_outputs": True,
                 "dt_seconds": c_float(spec["dt_seconds"]).value,
                 **{k: spec[k] for k in ("sample_count", "snapshot_interval", "snapshot_count")}}
     for key, value in expected.items():
@@ -112,10 +113,16 @@ def measure(config, spec, directory):
             or round(sim["snapshot_mb"] * 1e6) != total or round(sim["mesh_mb"] * 1e6) != mesh):
         raise ValueError(f"Volume incohérent dans {directory}")
     times = {key: sim[key] for key in ("compute_seconds", "snapshot_write_seconds",
-                                       "mesh_write_seconds", "total_seconds")}
+                                       "mesh_write_seconds", "snapshot_fsync_seconds",
+                                       "mesh_fsync_seconds", "total_seconds")}
     times["pressure_write_seconds"] = times["snapshot_write_seconds"] - times["mesh_write_seconds"]
-    if not all(math.isfinite(t) and t > 0 for t in times.values()):
+    if not all(type(t) in (int, float) and math.isfinite(t) and t > 0 for t in times.values()):
         raise ValueError(f"Chronométrage invalide dans {directory}")
+    times["snapshot_persistence_seconds"] = times["snapshot_write_seconds"] + times["snapshot_fsync_seconds"]
+    times["mesh_persistence_seconds"] = times["mesh_write_seconds"] + times["mesh_fsync_seconds"]
+    times["pressure_persistence_seconds"] = times["snapshot_persistence_seconds"] - times["mesh_persistence_seconds"]
+    if times["pressure_persistence_seconds"] <= 0:
+        raise ValueError(f"Chronométrage de persistance invalide dans {directory}")
     return {**spec, **times, "dt_seconds": sim["dt_seconds"],
             "simulated_time_seconds": sim["simulated_time_seconds"],
             "output_interval_seconds": sim["snapshot_interval"] * sim["dt_seconds"],
@@ -129,6 +136,8 @@ def summarize_runs(records):
     summary = []
     for trials in groups.values():
         for metric in ("compute_seconds", "snapshot_write_seconds", "mesh_write_seconds", "pressure_write_seconds",
+                       "snapshot_fsync_seconds", "mesh_fsync_seconds", "snapshot_persistence_seconds",
+                       "mesh_persistence_seconds", "pressure_persistence_seconds",
                        "total_seconds", "snapshot_bytes", "total_bytes"):
             summary.append({**{key: trials[0][key] for key in ("case", "elements", "policy")},
                             "metric": metric, "unit": "s" if metric.endswith("seconds") else "bytes",
@@ -161,7 +170,7 @@ def scaling_exponents(baseline, medians):
         ("total_bytes", "fixed_steps", 4),
         ("total_bytes", "fixed_time", 3),
     ):
-        values = [baseline[n] if policy == "tp1_fixed_dt" else medians[n, policy, metric] for n in ns]
+        values = [baseline[n]["median"] if policy == "tp1_fixed_dt" else medians[n, policy, metric] for n in ns]
         alpha, r2 = fit_power_law(ns, values)
         yield dict(metric=metric, policy=policy, theoretical_exponent=theory,
                    measured_exponent=alpha, r2_log_log=r2, points=len(ns), n_min=ns[0], n_max=ns[-1])
@@ -181,8 +190,8 @@ def extrapolate(config, large, times):
         total = snapshot_storage_bytes(TARGET_NODES, count)
         # Separate the one-off XYZ write from the pressure stream.
         compute = times[ref["elements"], policy, "compute_seconds"]
-        write = times[ref["elements"], policy, "pressure_write_seconds"]
-        mesh = times[ref["elements"], policy, "mesh_write_seconds"]
+        write = times[ref["elements"], policy, "pressure_persistence_seconds"]
+        mesh = times[ref["elements"], policy, "mesh_persistence_seconds"]
         rate = ref["nodes"] * ref["sample_count"] / compute
         mesh_rate = ref["mesh_bytes"] / mesh
         field_rate = (ref["total_bytes"] - ref["mesh_bytes"]) / write
@@ -191,10 +200,11 @@ def extrapolate(config, large, times):
                    snapshot_count=count, snapshot_bytes=4 * TARGET_NODES, mesh_bytes=12 * TARGET_NODES,
                    total_bytes=total, L_node_steps_per_second=rate, L_mesh_bytes_per_second=mesh_rate,
                    L_pressure_bytes_per_second=field_rate, estimated_compute_seconds=TARGET_NODES * steps / rate,
-                   estimated_write_seconds=12 * TARGET_NODES / mesh_rate + 4 * TARGET_NODES * count / field_rate)
+                   estimated_persistence_seconds=12 * TARGET_NODES / mesh_rate + 4 * TARGET_NODES * count / field_rate,
+                   assumption="Constant L rates with fsync; no communication or memory model")
 
 
-def plot(config, results, times, baseline, exponents, figures, plt):
+def plot(config, results, summary, baseline, exponents, figures, plt):
     import matplotlib.ticker as ticker
 
     ns = sorted(baseline)
@@ -203,6 +213,7 @@ def plot(config, results, times, baseline, exponents, figures, plt):
     period_ms = 1000 * k * params["dt"]
     series = {policy: [results[n, policy] for n in ns] for policy in POLICIES}
     alpha = {(r["metric"], r["policy"]): r["measured_exponent"] for r in exponents}
+    stats = {(row["elements"], row["policy"], row["metric"]): row for row in summary}
 
     def panel(title, ylabel):
         fig, ax = plt.subplots(figsize=(9, 5), layout="constrained")
@@ -223,15 +234,17 @@ def plot(config, results, times, baseline, exponents, figures, plt):
         fig.savefig(figures / name)
         plt.close(fig)
 
-    fig, ax = panel("Temps de calcul selon le maillage", "Temps médian (s)")
-    for policy, values, color, marker, label, power in (
-        ("tp1_fixed_dt", [baseline[n] for n in ns], TEAL, "D", "Δt fixe · TP1", 3),
-        ("fixed_steps", [times[n, "fixed_steps", "compute_seconds"] for n in ns],
+    fig, ax = panel("Temps de calcul selon le maillage", "Temps (s)")
+    for policy, rows, color, marker, label, power in (
+        ("tp1_fixed_dt", [baseline[n] for n in ns], TEAL, "D", "Δt fixe · TP1 avec récepteurs", 3),
+        ("fixed_steps", [stats[n, "fixed_steps", "compute_seconds"] for n in ns],
          BLUE, "o", "Δt ∝ 1/N · TP2", 4),
     ):
+        values = [r["median"] for r in rows]
         slope = alpha["compute_seconds", policy]
-        ax.scatter(ns, values, s=48, color=color, marker=marker,
-                   label=f"{label} · α = {slope:.2f}", zorder=3)
+        ax.errorbar(ns, values, yerr=[[v - r["min"] for v, r in zip(values, rows)],
+                                      [r["max"] - v for v, r in zip(values, rows)]],
+                    fmt=marker, capsize=3, color=color, label=f"{label} · α = {slope:.2f}", zorder=3)
         large = config["sizes"]["L"]
         anchor = values[ns.index(large)]
         ax.plot(ns, [anchor * (n / large) ** power for n in ns],
@@ -279,11 +292,16 @@ def plot(config, results, times, baseline, exponents, figures, plt):
 def run(config, tp1, plt):
     trials = list(plan(config))
     repeats = config["repetitions"]
+    if repeats < 5:
+        raise ValueError("L'étude CFL demande au moins cinq répétitions par configuration")
+    if "--fsync-outputs" not in (probe(config["executable"], "--help") or ""):
+        raise ValueError("Recompiler semproxy pour disposer de --fsync-outputs")
     info = environment(config, Path(config["storage"]["directory"]))
     baseline = tp1_reference(tp1, config, info)
-    info.update(tp1_directory=str(tp1), tp1_compute_median_seconds=baseline,
+    info.update(tp1_directory=str(tp1),
+                tp1_compute_median_seconds={n: row["median"] for n, row in baseline.items()},
                 timing="Chronomètres C++ de metrics.json, hors validation et figures.",
-                cache_policy="Écritures jusqu'à close() sans fsync. Aucune relecture des pressions.",
+                cache_policy="Écritures synchronisées (fsync). Aucune relecture des pressions.",
                 dt_factor=DT_FACTOR, reference_size="L", target_nodes=TARGET_NODES,
                 extrapolation="Débits du cas L supposés constants, hors communications et limites mémoire.")
     peak = max(t["predicted_bytes"] for t in trials)
@@ -291,6 +309,10 @@ def run(config, tp1, plt):
     print(f"{len(trials)*repeats} simulations, {written / 1e9:.3f} Go d'écritures cumulées, "
           f"pic brut prévu {peak / 1e9:.3f} Go.", flush=True)
     output, work = start_campaign("scalability-model", {**config, "scalability_trials": trials}, peak, info)
+    env_path = output / "environment.json"
+    saved_info = read_json(env_path)
+    saved_info["filesystem_df"] = probe("df", "-T", str(work))
+    env_path.write_text(json.dumps(saved_info, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     records = []
     for index in range(0, len(trials), 2):
         pair = trials[index:index+2]
@@ -301,7 +323,7 @@ def run(config, tp1, plt):
                 directory = work / label
                 row = measure(config, spec, directory)
                 records.append({**row, "repeat": repeat})
-                write_csv(output / "runs.csv", records)
+                checkpoint_csv(output / "runs.csv", records)
                 finish_trial(directory, output)
     summary = summarize_runs(records)
     write_csv(output / "summary.csv", summary)
@@ -311,7 +333,7 @@ def run(config, tp1, plt):
     results = {(r["elements"], r["policy"]): r for r in records}
     large = {p: results[config["sizes"]["L"], p] for p in POLICIES}
     write_csv(output / "extrapolation.csv", list(extrapolate(config, large, times)))
-    plot(config, results, times, baseline, exponents, output / "figures", plt)
+    plot(config, results, summary, baseline, exponents, output / "figures", plt)
     finish_campaign(output, work, len(trials) * repeats)
     print(f"Résultats dans {output}")
 

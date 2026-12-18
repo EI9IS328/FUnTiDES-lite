@@ -37,21 +37,28 @@ if [[ -x /usr/local/cuda-13.0/bin/nvcc ]]; then
 fi
 
 # Check dependencies and cleanup targets before changing any generated files.
-for program in cmake make c++ python3 nvcc nvidia-smi; do
+for program in cmake make c++ python3; do
     command -v "$program" >/dev/null || fail "Commande manquante : $program"
 done
 [[ -f "$PROJECT_ROOT/CMakeLists.txt" ]] || fail "Racine du projet introuvable."
-[[ -f "$PROJECT_ROOT/external/kokkos/CMakeLists.txt" && -x "$NVCC_WRAPPER" ]] || \
-    fail "Le sous-module Kokkos et son nvcc_wrapper doivent être présents."
+[[ -f "$PROJECT_ROOT/external/kokkos/CMakeLists.txt" ]] || fail "Le sous-module Kokkos doit être présent."
 check_directory "$BUILD_DIR"
 check_directory "$RESULTS_DIR"
 CMAKE_HELP=$(cmake --help)
-[[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour reconfigurer build/ avec CUDA."
-GPU_NAMES=$(nvidia-smi --query-gpu=name --format=csv,noheader)
-[[ -n "$GPU_NAMES" ]] || fail "Aucun GPU NVIDIA détecté pour la campagne complète."
-[[ ${CUDA_VISIBLE_DEVICES-unset} != "" && ${CUDA_VISIBLE_DEVICES-unset} != "-1" ]] || \
-    fail "CUDA_VISIBLE_DEVICES masque les GPU."
-printf 'GPU détecté(s) :\n%s\n' "$GPU_NAMES"
+[[ "$CMAKE_HELP" == *"--fresh"* ]] || fail "CMake doit prendre en charge --fresh pour reconfigurer build/."
+
+check_cuda() {
+    local program gpu_names
+    for program in nvcc nvidia-smi; do
+        command -v "$program" >/dev/null || fail "Commande manquante : $program"
+    done
+    [[ -x "$NVCC_WRAPPER" ]] || fail "Le sous-module Kokkos doit fournir nvcc_wrapper."
+    [[ ${CUDA_VISIBLE_DEVICES-unset} != "" && ${CUDA_VISIBLE_DEVICES-unset} != "-1" ]] || \
+        fail "CUDA_VISIBLE_DEVICES masque les GPU."
+    gpu_names=$(nvidia-smi --query-gpu=name --format=csv,noheader)
+    [[ -n "$gpu_names" ]] || fail "Aucun GPU NVIDIA détecté pour les campagnes CUDA."
+    printf 'GPU détecté(s) :\n%s\n' "$gpu_names"
+}
 
 # Fixed numerical-library settings; scaling scripts set their own simulation pools.
 export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
@@ -59,7 +66,7 @@ export KOKKOS_NUM_THREADS="$OMP_NUM_THREADS"
 export OMP_THREAD_LIMIT="$OMP_NUM_THREADS"
 export OMP_DYNAMIC=FALSE
 # Importing Matplotlib can pin the Python driver and all its children to one core.
-# Scaling drivers set spread/cores explicitly for each simulation.
+# Scaling drivers set their own placement for each simulation.
 CUDA_OMP_PROC_BIND="${OMP_PROC_BIND:-spread}"
 export OMP_PROC_BIND=false
 export OMP_PLACES="${OMP_PLACES:-cores}"
@@ -113,16 +120,43 @@ except (ImportError, OSError, ValueError, KeyError, TypeError) as error:
 print("Prérequis Python, configurations et ressources CPU : OK", flush=True)
 PY
 
+set_backend_affinity() {
+    if [[ "$1" == cuda ]]; then
+        export OMP_PROC_BIND="$CUDA_OMP_PROC_BIND"
+    else
+        export OMP_PROC_BIND=false
+    fi
+}
+
+verify_backend() {
+    local expected=OpenMP help_text
+    if [[ "$1" == cuda ]]; then expected=Cuda; fi
+    help_text=$("$BUILD_DIR/bin/semproxy" --kokkos-num-threads=1 --help) || return 1
+    [[ $'\n'"$help_text"$'\n' == *$'\n'"Kokkos execution space: $expected"$'\n'* ]]
+}
+
+reuse_backend() {
+    local backend="$1" cuda=OFF cache="$BUILD_DIR/CMakeCache.txt"
+    if [[ "$backend" == cuda ]]; then cuda=ON; fi
+    [[ -f "$cache" && -x "$BUILD_DIR/bin/semproxy" ]] || return 1
+    grep -Fxq 'CMAKE_BUILD_TYPE:STRING=Release' "$cache" || return 1
+    grep -Fxq "ENABLE_CUDA:BOOL=$cuda" "$cache" || return 1
+    grep -Fxq 'USE_KOKKOS:BOOL=ON' "$cache" || return 1
+    set_backend_affinity "$backend"
+    printf 'Vérification du build %s existant\n' "$backend"
+    cmake --build "$BUILD_DIR" --target semproxy --parallel 4 || return 1
+    verify_backend "$backend" || return 1
+}
+
 build_backend() {
     local backend="$1" expected=OpenMP cuda=OFF
-    local -a configure_args=()
+    local -a configure_args=(--fresh)
+    set_backend_affinity "$backend"
     if [[ "$backend" == cuda ]]; then
         # Both CPU scaling campaigns are done. Restore the original CUDA host policy.
         export OMP_PROC_BIND="$CUDA_OMP_PROC_BIND"
         cuda=ON
         expected=Cuda
-        # Clear the OpenMP cache and let Kokkos select its CUDA compiler launcher.
-        configure_args+=(--fresh)
     else
         configure_args+=("-DCMAKE_CXX_COMPILER=$(command -v c++)")
     fi
@@ -131,9 +165,7 @@ build_backend() {
         -DCMAKE_BUILD_TYPE=Release -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF \
         -DENABLE_CUDA="$cuda" -DCOMPILE_SEM=ON
     cmake --build "$BUILD_DIR" --target semproxy --parallel 4
-    local help_text
-    help_text=$("$BUILD_DIR/bin/semproxy" --kokkos-num-threads=1 --help)
-    [[ $'\n'"$help_text"$'\n' == *$'\n'"Kokkos execution space: $expected"$'\n'* ]] || \
+    verify_backend "$backend" || \
         fail "Le backend compilé ne correspond pas à $expected."
 }
 
@@ -144,6 +176,7 @@ fi
 
 # Each foreground command checks its reports and releases its own workspace.
 # With errexit an incomplete campaign stops the sequence before the next one.
+check_cuda
 clean_build
 build_backend openmp
 printf '[1/4] Strong scaling OpenMP\n'

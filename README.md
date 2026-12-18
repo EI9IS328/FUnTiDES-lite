@@ -95,108 +95,105 @@ ne sont pas déplacés. `scripts/benchmarks/snapshot_stats.py` est l'ancien outi
 CSV : il est conservé sans adaptation et ne lit pas le nouveau format binaire.
 Les statistiques binaires utilisent `scripts/analyze.py`.
 
-## Lancement complet des mesures TP2
+## Campagne de mesures TP1, TP2 et TP3
 
-Depuis la racine, après activation de votre environnement Python :
+Depuis la racine du projet, activer l'environnement Python contenant NumPy et
+Matplotlib. La compilation utilise CMake avec `--fresh`, Make, un compilateur
+C++ et le sous-module Kokkos. Pour les campagnes CUDA, prévoir un GPU NVIDIA,
+`nvidia-smi` et le toolkit CUDA. Au CREMI, le lanceur sélectionne le toolkit
+`/usr/local/cuda-13.0` s'il est installé, avec les mêmes options de compilation
+Release que `build.sh`.
 
-```sh
-bash scripts/benchmarks/run_tp2.sh
-```
-
-Le script ne prend aucun argument. La campagne complète nécessite CMake avec
-l'option `--fresh`, Make, un compilateur C++, NumPy/Matplotlib, le sous-module
-Kokkos, le toolkit
-CUDA (`nvcc`) et un GPU NVIDIA accessible (`nvidia-smi`). Il vérifie les
-prérequis, les chemins des exécutables dans les quatre JSON et les ressources
-CPU avant le nettoyage. Aucune dépendance n'est installée automatiquement.
-
-Il supprime `build/` **une seule fois, au début**, compile `semproxy` en
-Release/Kokkos/OpenMP, puis exécute strong scaling et weak scaling. Il
-reconfigure ensuite **le même dossier `build/`** avec `cmake --fresh` pour
-Release/Kokkos/CUDA, recompile, puis lance la comparaison ad-hoc/in-situ et les
-extrema CPU/GPU. `--fresh` réinitialise le cache et les métadonnées CMake pour
-changer de compilateur ; le dossier `build/` n'est pas supprimé une deuxième
-fois. Il n'y a aucun sous-dossier de compilation `build/openmp/` ou
-`build/cuda/` ; les quatre JSON utilisent `../../build/bin/semproxy`.
-Les campagnes sont successives ; une erreur interrompt le lancement.
-Compilation, nettoyage et contrôles sont hors des chronomètres des mesures.
-À la fin, `build/bin/semproxy` utilise CUDA. Aucun fichier CMake n'est modifié.
-
-Les paramètres restent dans les quatre JSON de `scripts/benchmarks/`. Pour le workflow
-CUDA, `OMP_NUM_THREADS` est conservé s'il est défini, sinon il vaut 1 ; les
-bibliothèques numériques sont limitées à un thread. Les pilotes strong/weak
-définissent eux-mêmes leurs pools de simulation. Avec les configurations
-fournies, le lancement prévoit **545 simulations**, avec cinq répétitions :
-
-- comparaison ad-hoc/in-situ : S = `[12,16,20]`, M = `[24,28,32]`, L = `[35,38,40]` ;
-- extrema CPU/GPU : S = `[10,20,30]`, M = `[40,50]`, L = `[60,70,80]` ;
-- strong scaling : N = 50, threads = `[1,2,3,4,6,8]` ;
-- weak scaling : 8 000 éléments par thread, avec ces mêmes nombres de threads.
-
-Le pic brut nominal est d'environ **3,20 GB**, lors de la comparaison de
-précision à N = 40, k = 1. Les dimensions sont des nombres d'éléments ;
-le nombre de nœuds vaut `(order*N+1)^3` dans les cas cubiques.
-Il faut huit cœurs physiques disponibles et assez de mémoire CPU/GPU ; le
-budget disque ne garantit pas la capacité mémoire ni un temps d'exécution court.
-
-**Après chaque essai ad-hoc analysé, contrôlé et enregistré dans les CSV**, seuls
-ses `snapshots/snapshot_<pas>.bin` et `snapshots/mesh.bin`, ou son `sismos.bin`,
-sont supprimés. Pour les
-essais chronométrés de `compare.py`, le contrôle de la paire ad-hoc/in-situ
-précède la suppression. Les JSON, CSV, configurations, logs et figures restent
-disponibles. Un échec avant cette étape conserve les binaires pour diagnostic.
-Le nettoyage est hors des chronomètres et les volumes enregistrés restent les
-volumes réellement **écrits**, pas le volume restant après suppression.
-Les figures TP2 utilisent les statistiques et mesures conservées ; pour refaire
-une autre analyse des champs bruts ou une visualisation spatiale, il faudra
-relancer la simulation.
-
-Avant chaque essai, le pilote contrôle le volume actuel de `build/` et des
-dossiers des quatre campagnes, ajoute le brut prévu et **1 GB de réserve**
-pour les nouveaux rapports et la gestion du stockage, puis refuse de lancer
-l'essai si le total dépasse **20 GB** ou si l'espace libre ne suffit pas.
-Le contrôle du brut prévoit un pas supplémentaire pour les arrondis float32.
-Le lanceur vérifie aussi le pic nominal avant son nettoyage initial.
-Ces contrôles sont prévisionnels, sans quota du système de fichiers : une autre
-application qui remplit le disque peut encore provoquer une erreur d'écriture.
-
-Les quatre dossiers de sortie sont fixes, sans date :
-
-```text
-benchmarks/results/
-├── strong-scaling/
-├── weak-scaling/
-├── ad-hoc-vs-in-situ-cuda/
-└── extrema-cpu-vs-gpu/
-```
-
-Chaque dossier contient `figures/`, ses CSV, sa configuration, l'environnement
-et les fichiers des essais. **À chaque relance, l'ancienne campagne concernée
-est entièrement remplacée juste avant sa nouvelle exécution.** Ses anciens
-fichiers sont supprimés pour éviter de mélanger des essais de configurations
-différentes. Les nouveaux résultats restent disponibles après l'exécution.
-Les autres dossiers de résultats sont conservés. Les noms restent fixes.
-Le lanceur refuse les liens symboliques pour `build/`, `results/` et les
-quatre dossiers ciblés. Lancés directement, les scripts Python refusent aussi
-un dossier de campagne déjà existant.
-
-Pour estimer le stockage avant de lancer, sans GPU ni compilation :
+Les paramètres partagés sont dans `scripts/benchmarks/config.json`. Les tailles
+de référence sont S = 20, M = 60 et L = 120 éléments par direction. Vérifier la
+VRAM, le système de fichiers de travail et les tailles sur la machine du
+rapport, avec un build CUDA Release à jour. Le pilote VRAM enregistre le pic
+observé pour le processus à chaque taille. Un essai trop court ou une mesure
+indisponible peut donner une case vide.
 
 ```sh
-python3 scripts/benchmarks/estimate_tp2_storage.py
+python3 scripts/benchmarks/benchmark_protocol.py scripts/benchmarks/config.json --study vram
 ```
 
-Cet outil lit les quatre JSON et affiche une ligne par configuration : volume
-cumulé des snapshots et sismogrammes écrits, leur total, et le pic brut
-temporaire. Le volume des snapshots inclut les maillages, chacun écrit une
-fois par essai ad-hoc. La somme des volumes écrits inclut les répétitions et les sorties
-de précision de `compare.py` ; elle peut dépasser 20 GB puisque les binaires
-sont supprimés progressivement. Le pic global est le maximum des quatre pics,
-pas leur somme. Les pics bruts excluent JSON, CSV, logs, figures et `build/`,
-qui sont pris en compte par les contrôles pendant l'exécution.
-Le zéro de la campagne CPU/GPU signifie zéro donnée brute ; ses statistiques
-et figures occupent aussi du stockage. Les arrondis float32 du simulateur
-peuvent légèrement modifier le nombre réel de pas et le volume.
+Démarrer une série depuis la racine :
+
+```sh
+bash scripts/benchmarks/run_all.sh
+```
+
+Le lanceur nettoie `build/` au début d'une nouvelle série et compile d'abord
+CUDA. Il utilise le même dossier avec `cmake --fresh` en passant à OpenMP.
+Voici l'ordre avec les configurations fournies :
+
+| Ordre | Dossier de campagne | Backend | Simulations |
+|---:|---|---|---:|
+| 1 | `tp1` | CUDA | 35 |
+| 2 | `tp2_comparison` | CUDA | 143 |
+| 3 | `tp2_cpu_gpu` | CUDA | 70 |
+| 4 | `tp2_scalability` | CUDA | 70 |
+| 5 | `tp2_slices` | CUDA | 70 |
+| 6 | `tp2_histogram` | CUDA | 33 |
+| 7 | `tp3_compression` | CUDA | 165 |
+| 8 | `tp3_quantization` | CUDA | 6 |
+| 9 | `tp3_peak_pressure` | CUDA | 33 |
+| 10 | `tp3_ppm_formats` | CUDA | 45 |
+| 11 | `tp2_strong_scaling` | OpenMP | 120 |
+| 12 | `tp2_weak_scaling` | OpenMP | 120 |
+| | Total | | **910** |
+
+Les références et essais de précision sont compris. Les essais OpenMP
+mesurent 200 pas chacun. Pour la comparaison des extrema, chaque traitement
+est mesuré dans une simulation CUDA distincte. La durée réelle dépend de la machine.
+Le lanceur affiche la durée de chaque campagne exécutée et celle du lancement.
+
+Après interruption, relancer la dernière série depuis la même machine et avec
+les mêmes paramètres :
+
+```sh
+bash scripts/benchmarks/run_all.sh --resume
+```
+
+Le lanceur saute les campagnes terminées. Il peut vérifier et réutiliser le
+build du premier backend restant. Le strong et le weak scaling reprennent aux
+paires d'essais manquantes si la configuration, la machine et le binaire sont
+compatibles. Leurs figures manquantes peuvent être régénérées depuis un CSV
+complet. Pour les autres campagnes interrompues, le lanceur archive les
+mesures partielles et rejoue la campagne concernée. Le modèle CFL utilise la
+référence TP1 de la même série. Si cette référence est relancée pendant la
+reprise, la campagne CFL est aussi relancée.
+
+Les mesures et métadonnées sont dans `benchmarks/results/<campagne>/`. Les
+figures publiées sont dans `benchmark/figure/<campagne>/`. Les nouvelles
+séries reçoivent un suffixe numérique lorsqu'il existe déjà des résultats.
+Conserver les CSV, JSON, configurations et figures de la série utilisée dans
+le rapport. Les données binaires temporaires sont retirées après validation
+par les pilotes. Le volume mesuré correspond aux données écrites pendant
+l'essai. Une interruption peut laisser des fichiers dans le dossier de
+travail indiqué dans `environment.json`.
+
+`storage.directory` fixe le répertoire de travail et `storage.budget_gb` le
+budget des pilotes. Le TP1 dispose d'une estimation sans GPU :
+
+```sh
+python3 scripts/benchmarks/estimate_storage.py scripts/benchmarks/config.json
+```
+
+Les figures du TP1 distinguent le calcul du solveur (pression et interpolation
+aux récepteurs), l'initialisation, le calcul des statistiques et l'écriture du
+JSON des résultats. Le temps global couvre la simulation et l'analyse ad-hoc.
+Le calcul des statistiques cumule les analyses des snapshots et des
+sismogrammes pour chaque essai avant le calcul de la médiane des répétitions.
+`workflow_times.svg` détaille aussi les coûts d'écriture, de lecture et d'analyse
+pour chaque type de sortie. `io_share.svg` représente la part des E/S binaires
+dans le temps du workflow. `write_persistence.svg` compare le temps d'écriture
+au temps d'écriture suivi de `fsync`, qui demande la persistance du fichier
+sur le stockage. `volume_model.svg` représente les volumes binaires mesurés
+et vérifiés, maillage compris pour les snapshots. Les volumes théoriques
+restent disponibles dans les CSV, avec l'extrapolation à 19 milliards de nœuds.
+
+Le script `run_tp2.sh` reste disponible pour enchaîner ses quatre études
+historiques. Lancé directement, il exécute les deux scalings OpenMP, puis les
+comparaisons ad-hoc / in-situ et des extrema avec CUDA.
 
 ## Format binaire des snapshots : maillage partagé
 
@@ -327,7 +324,7 @@ python3 scripts/benchmarks/compare.py scripts/benchmarks/compare_config.json --c
 python3 scripts/benchmarks/compare.py scripts/benchmarks/compare_config.json --cases S M L --data sismograms
 ```
 
-`--cases` defaults to S M L; `--data` defaults to both independent campaigns.
+Without `--cases`, all seven configured sizes are used; `--data` defaults to both independent campaigns.
 Edit sizes, repetitions, physics and `precision_intervals` in the configuration.
 Paths are relative to that JSON. Use the same executable and resource settings
 throughout; for OpenMP, set `OMP_NUM_THREADS` before launching Python. This is
@@ -346,46 +343,49 @@ are streamed into JSON at selected steps; receiver statistics are written at the
 end. No raw pressure histories are kept in situ. Reads of pressure in memory
 belong to statistical calculation; raw disk reads occur only in ad-hoc.
 
-Snapshots also get one in-situ reference at every step, then actual ad-hoc
-outputs for each configured precision interval. The first timed ad-hoc trial is
-reused at the timing cadence. These extra runs are excluded from timing medians.
-The script prints the simulation count and estimated raw snapshot storage;
-saving at k=1 can require substantial space. With default configuration, group S
-and both data types run 25 simulations (20 timing + 5 precision).
+Snapshots also get one in-situ reference at every step for S, M and L.
+The precision study selects indices 0, k, 2k, ... from that reference for
+each configured interval. Real ad-hoc trials validate the sampled values at the
+timing cadence. These reference runs are excluded from timing medians.
+With `--cases S` and both data types, the default configuration runs
+21 simulations (20 timed runs and one precision reference).
 
-The fixed `benchmarks/results/ad-hoc-vs-in-situ-<backend>/` directory contains
+The `benchmarks/results/ad-hoc-vs-in-situ-<backend>/` campaign contains
 independent runs, logs, configuration/environment copies and progressive CSV
 files. `<backend>` is the actual backend, such as `cuda`, `openmp` or `vector`:
 
 - `runs.csv`: every timed run; `summary.csv`: medians by type, size and mode.
 - `validation.csv`: paired statistics and absolute differences, without an
   arbitrary acceptance threshold. Invalid files/metadata still cause an error.
-- `precision.csv`: actual snapshot peaks and temporal means for each k and the
-  in-situ reference; not a physical exact solution.
+- `workflow_pairs.csv`: time gain computed for each ad-hoc/in-situ pair.
+- `precision.csv`: peak loss and temporal mean error for each k, relative to
+  the in-situ reference at every step.
+- `sampling_validation.csv`: comparison of actual ad-hoc statistics with the
+  full and subsampled in-situ reference at the timing cadence.
 
 After all measurements, the script puts SVGs in the campaign's `figures/`
-subdirectory. CSVs and `statistics.html` remain at the campaign root:
+subdirectory. CSVs remain at the campaign root:
 
 - `costs_snapshots.svg`, `costs_sismograms.svg`: log time axis, separate raw
-  write, raw read, statistics calculation and statistics JSON write curves.
-  Zero raw in-situ I/O is stated explicitly and omitted from the log axis.
+  write with fsync, raw read, statistics calculation and statistics JSON write
+  with fsync curves. Zero raw in-situ I/O is omitted from the log axis.
 - `total_snapshots.svg`, `total_sismograms.svg`: actual complete workflow times
   from the independent campaigns, including physics and all result writes.
+- `workflow_gain.svg`: median and min–max of paired time gains,
+  `100 * (T_ad-hoc - T_in-situ) / T_ad-hoc`.
 - `writes.svg`: grouped bars, rows for snapshots/signals, columns for total
-  write time and volume (raw + statistics). Values are labelled above bars.
+  persistence time and volume (raw + statistics).
 - `peak_evolution_n*.svg`: in-situ maximum absolute pressure at every step versus
-  actual ad-hoc sample points. No additional error-curve figure.
-- `statistics.html`: four tables: full time/storage, operation medians, snapshot
-  quality by cadence, and per-receiver statistical values from the first trial.
-  It contains no figures and is generated once, outside the timed workflows.
+  actual ad-hoc sample points.
+- `temporal_precision.svg`: impact of snapshot cadence on peak loss and
+  absolute error of the temporal mean of spatially averaged pressure.
 
-Performance figures display medians only. Raw individual results remain in CSV.
+Performance figures display medians and min–max dispersion. Raw individual results remain in CSV.
 Different Python/NumPy and C++/Kokkos implementations affect analysis costs;
-GPU/host transfer times are not isolated. Disk caches are not explicitly
-controlled. Logs, metric files and reporting artifacts are excluded from data
-volume totals. The referenced measurement-methodology annex is absent from
-the supplied `doc/` files. Compilation and actual backend execution remain to
-be checked locally.
+implicit GPU/host transfers are included in the phases accessing the data.
+Outputs are synchronized with fsync; reads occur immediately afterwards
+without dropping the system cache. Logs, metric files and reporting artifacts
+are excluded from data volume totals.
 
 ## Comparaison des extrema CPU hôte / GPU
 
@@ -393,11 +393,11 @@ Le code est fourni ; la compilation et la validation CUDA restent à effectuer
 sur la machine GPU. Les vérifications locales ne constituent pas une mesure GPU.
 
 ```sh
-python3 scripts/benchmarks/compare.py scripts/benchmarks/cpu_gpu_config.json --compare-cpu-gpu --cases S M L
+python3 scripts/benchmarks/compare.py scripts/benchmarks/config.json --compare-cpu-gpu --cases S M L
 ```
 
-Le fichier dédié contient seulement exécutable, tailles, répétitions et paramètres
-physiques. Le pilote lance deux chemins in-situ sur le même exécutable CUDA :
+Le pilote utilise la configuration partagée et lance deux chemins in-situ
+sur le même exécutable CUDA :
 `--extrema-backend cpu` (parcours séquentiel après mise à disposition sur l'hôte)
 et `--extrema-backend kokkos` (réduction GPU et retour des résultats).
 Seuls les extrema changent de lieu de calcul, pas l'onde ni moyenne/variance.
@@ -406,163 +406,100 @@ Kokkos/OpenMP permet de vérifier les chemins localement après compilation,
 mais le pilote `--compare-cpu-gpu` exige CUDA et refuse de le présenter comme GPU.
 
 Pour trois tailles et cinq répétitions, 30 simulations sont lancées, sans
-snapshots bruts. Le dossier `results/extrema-cpu-vs-gpu/` contient
-`runs.csv`, `summary.csv`, `extrema.csv`, `cpu_gpu.html`,
+snapshots bruts. Le dossier `benchmarks/results/extrema-cpu-vs-gpu/` contient
+`runs.csv`, `summary.csv`, `extrema.csv`,
 la configuration, l'environnement et les fichiers de chaque essai.
-La figure de comparaison est dans `figures/`.
+Les quatre figures de comparaison sont dans `figures/`.
 La génération du rapport et des figures est hors des chronomètres.
 
 ## Strong scaling Kokkos/OpenMP
 
-Cette expérience garde le problème fixe et fait varier seulement le nombre de
-threads CPU. Utiliser un même exécutable **Release, Kokkos/OpenMP, sans CUDA**
-pour toute la campagne et le recompiler après les modifications de `main.cc`.
-Les fichiers CMake ne sont pas modifiés. Le script vérifie le mode Release
-dans le `CMakeCache.txt` du build et le backend réellement annoncé par Kokkos.
+Cette expérience compare les workflows ad-hoc et in-situ sur un maillage fixe
+de `40 × 40 × 40` éléments.
+Elle utilise un build Release avec Kokkos/OpenMP et fait varier le nombre
+de threads de 1 à 6. Les paramètres `timemax = 0.2` et `dt = 0.001` donnent
+200 pas par essai. Chaque combinaison de threads, de mode et de type de sortie
+est testée cinq fois. Cela représente 120 simulations. Le parcours des nombres
+de threads et l'ordre des deux modes sont inversés une répétition sur deux.
 
-Depuis la racine, avec NumPy et Matplotlib dans l'environnement Python :
+Depuis la racine du projet, avec NumPy et Matplotlib disponibles :
 
 ```sh
 python3 scripts/benchmarks/strong_scaling.py scripts/benchmarks/strong_scaling_config.json
 ```
 
-La configuration contient une seule `size` : `ex = ey = ez = size`. Les
-paramètres physiques, l'ordre et la cadence restent fixes pour toutes les
-exécutions. Les chemins sont relatifs au JSON. Adapter `executable` à votre
-build et `threads` aux cœurs disponibles sur la machine ; la liste commence
-par 1 pour fournir la référence. Le script refuse de dépasser le nombre de
-cœurs physiques détectés dans l'affinité du processus. Si cette topologie
-n'est pas accessible, il vérifie les processeurs logiques et le signale.
-Il ne réserve pas les ressources : utiliser une machine ou une allocation
-disponible, sans autres travaux concurrents.
+Les snapshots et les sismogrammes sont étudiés séparément. Les deux modes
+analysent les mêmes instants (tous les 20 pas pour les snapshots et chaque pas
+pour les récepteurs, avec la configuration fournie). Les écritures sont suivies
+de `fsync`. Le post-traitement Python ad-hoc utilise un seul cœur, le premier
+de la liste sélectionnée. Le temps du workflow couvre la simulation et les
+traitements nécessaires pour produire les statistiques. Les temps détaillés
+et les volumes sont enregistrés dans `runs.csv`.
 
-Pour chaque nombre de threads, snapshots et sismogrammes sont mesurés
-séparément, en ad-hoc et en in-situ, cinq fois par défaut. Les snapshots sont
-analysés aux mêmes indices `0, k, 2k, ...` dans les deux approches ; les
-sismogrammes utilisent les mêmes récepteurs et tous les pas. Il n'y a pas de
-campagne de précision supplémentaire. Le volume brut d'un essai snapshots
-est `n*(12 + 4*T)` octets, avec `n=(order*N+1)^3` et `T` sorties. L'estimation
-de la campagne inclut un maillage par essai ad-hoc, les répétitions et les
-nombres de threads configurés. Elle utilise le nombre nominal de pas ; les
-compteurs mesurés restent la référence.
+Le paramètre `protocol` vaut `workflow`. Le protocole `compute` reste disponible
+pour mesurer uniquement le solveur.
 
-Le pilote demande explicitement les threads à Kokkos et OpenMP, désactive
-l'ajustement dynamique et utilise `OMP_PLACES=cores`, `OMP_PROC_BIND=spread`.
-Le pool Kokkos effectif est contrôlé dans chaque log, ainsi que le backend.
-Les processus Python d'analyse gardent OpenMP et les bibliothèques numériques
-à un thread. C'est donc la scalabilité du **workflow avec le solveur et les
-analyses Kokkos parallélisés**, avec un post-traitement Python fixe. Les E/S et
-le code séquentiel ne deviennent pas automatiquement parallèles.
+Le champ `cpu_ids` contient les identifiants des processeurs logiques à
+utiliser, dans l'ordre souhaité, avec un seul identifiant par cœur physique.
+Pour un processeur hybride, sélectionner des cœurs du même type dans
+l'affinité disponible. Pour chaque valeur de `p`, le pilote utilise les `p`
+premiers identifiants et fixe l'affinité du processus avec `taskset`.
+Avec `protocol: workflow`, une liste vide sélectionne automatiquement un CPU
+logique par cœur physique, en privilégiant les cœurs de performance si les
+groupes matériels d'un processeur Intel hybride sont disponibles. Le pilote
+utilise les premiers `p` CPU sélectionnés et vérifie leur placement.
+Les réglages OpenMP figurent dans
+`environment.json` et les affinités affichées par OpenMP dans les
+`openmp_affinity.json` de chaque essai. À un thread avec `cpu_ids` renseigné,
+le pilote peut relever le CPU de la commande `taskset` si OpenMP ne l'affiche pas.
 
-Chaque répétition alterne l'ordre ad-hoc/in-situ ; le parcours des nombres de
-threads est également inversé une répétition sur deux. Aucun échauffement ni
-vidage des caches n'est ajouté. Les appels `--help` de vérification initialisent
-les pools de threads, sans exécuter la physique et hors chronométrage.
-
-Un chronomètre externe couvre le workflow complet : démarrage et fin des
-processus, simulation et écritures, puis lecture/analyse Python en ad-hoc.
-Le JSON de statistiques est inclus dans les deux approches. La lecture des
-rapports, les contrôles et la génération des figures sont hors de ce temps.
-Les sorties de processus sont redirigées vers leurs logs dans les deux cas.
-
-Les résultats sont dans `benchmarks/results/strong-scaling/` :
-
-- `runs.csv` : toutes les mesures individuelles, avec nombre de threads,
-  approche, répétition, type de données et compteurs de calcul/analyse/E/S ;
-- configuration, récepteurs et `environment.json` : machine, affinité,
-  compilation, versions Python/NumPy/Matplotlib et réglages des sous-processus ;
-- un dossier par exécution contenant logs, métriques, statistiques et données
-  brutes éventuelles ; aucun fichier brut n'est supprimé par le pilote ;
-- `figures/strong_scaling_snapshots.svg` et `figures/strong_scaling_sismograms.svg`.
-
-Chaque figure contient trois panneaux selon le nombre de threads `p` :
-temps médian du workflow `T(p)`, accélération `S(p)=T(1)/T(p)` et efficacité
-`E(p)=100*S(p)/p`. Chaque approche utilise sa propre référence à un thread.
-Ad-hoc est en ligne continue et in-situ en ligne discontinue ; seules les
-médianes sont représentées. Les références idéales sont `S(p)=p` et `E(p)=100 %`.
-Les rapports sont calculés à partir des médianes, pas en moyennant des rapports
-entre essais. Une approche peut être plus rapide en temps absolu tout en ayant
-une accélération plus faible.
-
-Un plateau doit être confronté aux compteurs : E/S, parties séquentielles,
-synchronisations ou bande passante mémoire peuvent limiter le gain. Ces temps
-ne suffisent pas à identifier seuls la cause. Une efficacité supérieure à
-100 % est possible, notamment avec des effets de cache, et doit être examinée.
-Les caches disque ne sont pas contrôlés et aucun `fsync` n'est ajouté : les
-mesures d'E/S ne représentent pas un débit physique garanti du disque.
-L'expérience complète l'étape 5 du TP2 ; elle ne remplace pas son modèle
-d'évolution des coûts avec la taille du maillage et la contrainte CFL.
+`benchmarks/results/strong-scaling/` contient `runs.csv`, `summary.csv`
+et les figures `figures/strong_scaling_snapshots.svg` et
+`figures/strong_scaling_sismograms.svg`. Chacune montre le temps de calcul du
+solveur, le temps du workflow complet et son accélération `S(p) = T₁/Tₚ`.
+`T₁` et `Tₚ` sont les médianes des temps pour un et `p` threads, pour chaque
+mode et chaque type de sortie. La droite idéale vaut `p`. L'efficacité forte
+`100 × S(p)/p` est aussi enregistrée dans `summary.csv`. Les bandes min–max
+des accélérations utilisent la même référence médiane à un thread.
+Les cinq essais sont conservés dans le CSV et les 200 pas comprennent les
+premiers pas de chaque exécution.
 
 ## Weak scaling Kokkos/OpenMP
 
-Le weak scaling augmente ensemble les threads et le nombre total d'éléments.
-Il utilise le même exécutable Release/Kokkos/OpenMP que le strong scaling,
-sans modification C++ ou CMake supplémentaire. Depuis la racine :
+Le weak scaling augmente le maillage et le domaine physique avec le nombre
+de threads. La taille d'un élément reste fixe dans chaque direction. Le
+nombre d'éléments par thread reste constant. Le premier cas utilise un
+thread et sert de référence.
 
 ```sh
 python3 scripts/benchmarks/weak_scaling.py scripts/benchmarks/weak_scaling_config.json
 ```
 
-Le JSON contient `executable`, `receivers`, `cases`, `repetitions` et
-`parameters`. Chaque cas indique explicitement `threads`, `ex`, `ey`, `ez`.
-La référence est le premier cas, à un thread. Les nombres de threads doivent
-être distincts et croissants ; le script vérifie exactement
-`ex*ey*ez = threads * (ex0*ey0*ez0)`.
+| Threads | Maillage | Éléments par thread |
+|---:|---|---:|
+| 1 | 20 × 20 × 20 | 8 000 |
+| 2 | 40 × 20 × 20 | 8 000 |
+| 3 | 40 × 30 × 20 | 8 000 |
+| 4 | 40 × 40 × 20 | 8 000 |
+| 5 | 40 × 40 × 25 | 8 000 |
+| 6 | 40 × 40 × 30 | 8 000 |
 
-| Threads | Maillage | Domaine physique calculé |
-|---:|---|---|
-| 1 | 20 × 20 × 20 | 2000 × 2000 × 2000 |
-| 2 | 40 × 20 × 20 | 4000 × 2000 × 2000 |
-| 4 | 40 × 40 × 20 | 4000 × 4000 × 2000 |
-| 8 | 40 × 40 × 40 | 4000 × 4000 × 4000 |
+Les règles du strong scaling s'appliquent au placement OpenMP, aux 200 pas,
+aux modes, aux types de sortie et aux cinq répétitions, soit 120 simulations.
+Les résultats se trouvent dans `benchmarks/results/weak-scaling/`.
+Les figures `figures/weak_scaling_snapshots.svg` et
+`figures/weak_scaling_sismograms.svg` montrent les temps du solveur et du
+workflow complet, puis l'efficacité faible du workflow `100 × T₁/Tₚ`.
+L'efficacité idéale vaut 100 %. La dispersion est normalisée par la même
+référence médiane à un thread pour chaque type de sortie et chaque mode.
+Le nombre d'éléments par thread reste fixe. Le nombre de nœuds partagés
+par thread peut varier légèrement et le nombre de récepteurs reste constant.
 
-Les longueurs de `parameters` décrivent le premier cas. Pour chaque cas,
-le script calcule `lx = lx0 * ex/ex0`, et de même pour y et z. On conserve
-ainsi les dimensions physiques des éléments, l'ordre, `dt`, `timemax` et la
-cadence ; aucun raffinement spatial n'est introduit. Le pas de temps doit
-être stable pour le modèle choisi. Les coordonnées de source et des récepteurs
-restent fixes et doivent appartenir à chaque domaine.
-
-Le réglage fourni garde 8000 éléments par thread. Le nombre de nœuds vaut
-`(order*ex+1)*(order*ey+1)*(order*ez+1)` ; les frontières font varier légèrement
-les nœuds par thread. Les charges du solveur par éléments et des statistiques
-par nœuds ne sont donc pas strictement identiques. Le CSV conserve les deux
-comptages et les longueurs réellement transmises au programme.
-
-Le pilote réutilise l'exécution du strong scaling : mêmes contrôles du backend
-et du pool effectif, placement OpenMP, analyse Python à un thread et chronomètre
-du workflow complet. Snapshots et sismogrammes restent séparés ; les approches
-analysent les mêmes instants à chaque taille. Cinq répétitions par défaut,
-ordre des cas et des approches alterné, donnent **80 simulations**, sans essais
-de précision supplémentaires. Environ **7,54 GB de snapshots bruts** sont
-conservés avec cette configuration ; cette estimation utilise les pas nominaux.
-Les ressources disponibles doivent couvrir la liste de threads configurée.
-
-Les sorties sont dans `benchmarks/results/weak-scaling/` :
-
-- `runs.csv` : mesures individuelles, dimensions, éléments/nœuds par thread,
-  temps du workflow et compteurs de calcul, analyse et E/S ;
-- configuration, récepteurs, environnement et dossiers de chaque essai ;
-- `figures/weak_scaling_snapshots.svg` et `figures/weak_scaling_sismograms.svg`.
-
-Chaque figure comporte deux panneaux : temps médian `T(p)` et efficacité faible
-`100*T(1)/T(p)`. Chaque approche utilise sa propre référence à un thread ; il
-n'y a pas de division supplémentaire par p. L'idéal est un temps constant et
-une efficacité de 100 %. Ad-hoc est continu, in-situ discontinu. L'abscisse
-précise les threads et le maillage ; les mesures individuelles restent dans le
-CSV. Les figures sont produites après les mesures, sans barres min–max.
-
-L'efficacité porte sur le workflow complet, dont certaines parties restent
-séquentielles : lecture, écritures et analyse Python peuvent augmenter avec les
-données, même si le calcul physique se répartit bien. Pour les sismogrammes,
-le nombre de récepteurs reste fixe : cette courbe évalue surtout le workflow
-avec un solveur croissant, pas une charge sismique constante par thread.
-Les temps seuls ne permettent pas d'attribuer une perte à une cause précise.
-On reste sur une machine à mémoire partagée ; sa bande passante mémoire et son
-stockage ne grandissent pas proportionnellement aux threads. Les limites de
-mesure des caches et des E/S décrites pour le strong scaling s'appliquent aussi.
-Cette étude par agrandissement du domaine complète le modèle demandé à
-l'étape 5 du TP2, qui considère un raffinement à domaine physique fixe.
+Avec `run_all.sh`, les figures se trouvent dans `benchmark/figure/`, sous
+la campagne correspondante. `--resume` reprend à la première paire incomplète.
+Les CSV complets des anciennes campagnes permettent de régénérer leurs
+figures de workflow. Pour lancer le nouveau protocole après une ancienne
+série, démarrer une nouvelle série avec `run_all.sh` sans `--resume`.
 
 ## TP3 : visualisation des coupes (PPM et vidéo)
 

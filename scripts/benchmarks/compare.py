@@ -9,9 +9,9 @@ from statistics import fmean
 import sys
 from time import perf_counter
 
-from common import (CASES, check_storage, finish_campaign, finish_trial, get_sizes, load_config,
-                    run_command, start_campaign, summarize, write_csv)
-from estimate_storage import estimate, raw_run_bytes
+from common import (CASES, checkpoint_csv, check_storage, finish_campaign, finish_trial, get_sizes,
+                    load_config, probe, run_command, start_campaign, summarize, write_csv)
+from estimate_storage import count_receivers, estimate, raw_run_bytes, sample_count
 
 
 FIELDS = (
@@ -36,7 +36,7 @@ def nested(report, *keys):
     return number(value, ".".join(keys))
 
 
-def read_run(directory, kind, mode, wall_seconds, size, config, interval):
+def read_run(directory, kind, mode, wall_seconds, size, config, interval, *, fsync=False):
     report = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))
     sim = report["simulation"]
     if sim.get("outputs") != kind:
@@ -94,6 +94,22 @@ def read_run(directory, kind, mode, wall_seconds, size, config, interval):
         raise ValueError("Taille du JSON incohérente")
     measurements["write_seconds"] = raw_write + measurements["write_statistics_seconds"]
     measurements["total_mb"] = raw_mb + measurements["statistics_mb"]
+    if fsync:
+        if sim.get("fsync_outputs") is not True:
+            raise ValueError(f"Synchronisation des sorties manquante dans {directory}")
+        if samples != sample_count(config["parameters"]):
+            raise ValueError(f"Nombre de pas différent de la configuration dans {directory}")
+        if kind == "sismograms" and len(rows) != count_receivers(Path(config["receivers"])):
+            raise ValueError(f"Nombre de récepteurs incorrect dans {directory}")
+        raw_sync = 0.0 if insitu else nested(report, "simulation", prefix + "_fsync_seconds")
+        statistics_sync = number(timing["output_file"]["fsync_seconds"], "fsync_seconds")
+        measurements.update(
+            raw_fsync_seconds=raw_sync,
+            statistics_fsync_seconds=statistics_sync,
+            raw_persistence_seconds=raw_write + raw_sync,
+            statistics_persistence_seconds=measurements["write_statistics_seconds"] + statistics_sync,
+            write_persistence_seconds=measurements["write_seconds"] + raw_sync + statistics_sync,
+        )
     return measurements, stats, samples
 
 
@@ -162,30 +178,45 @@ def sampling_validation_row(reference, ad_hoc, repeat, samples):
     return result
 
 
-def comparison_summary(records):
-    groups = {}
+def paired_workflow(records):
     pairs = {}
     for record in records:
         key = (record["data"], record["case"], record["elements"])
         mode = record["mode"]
-        groups.setdefault((*key, mode), []).append(record)
         pair = pairs.setdefault(key, {}).setdefault(record["repeat"], {})
         elapsed = number(record["measurements"]["workflow_seconds"], "workflow_seconds")
         if not elapsed or mode in pair:
             raise ValueError(f"Durée nulle ou essai en double pour {key}, {mode}")
         pair[mode] = elapsed
+    result = []
+    for (kind, case, size), trials in pairs.items():
+        for repeat, pair in trials.items():
+            if pair.keys() != {"ad-hoc", "in-situ"}:
+                raise ValueError(f"Paire ad-hoc / in-situ incomplète pour {kind}, N={size}, essai {repeat}")
+            ad, insitu = pair["ad-hoc"], pair["in-situ"]
+            result.append({"data": kind, "case": case, "elements": size, "repeat": repeat,
+                           "ad_hoc_seconds": ad, "in_situ_seconds": insitu,
+                           "gain_percent": 100 * (ad - insitu) / ad})
+    return result
+
+
+def comparison_summary(records, paired):
+    groups = {}
+    for row in records:
+        key = row["data"], row["case"], row["elements"], row["mode"]
+        groups.setdefault(key, []).append(row)
     summary = [{"data": kind, "case": case, "elements": size, "mode": mode,
                 "metric": metric, "unit": "MB" if metric.endswith("_mb") else "s",
                 **summarize(row["measurements"][metric] for row in group)}
                for (kind, case, size, mode), group in sorted(groups.items())
                for metric in group[0]["measurements"]]
-    # Pair by repeat before aggregating, even when execution order is reversed.
-    for (kind, case, size), trials in pairs.items():
-        if any(pair.keys() != {"ad-hoc", "in-situ"} for pair in trials.values()):
-            raise ValueError(f"Paire ad-hoc / in-situ incomplète pour {kind}, N={size}")
-        ratios = [p["ad-hoc"] / p["in-situ"] for p in trials.values()]
+    gains = {}
+    for row in paired:
+        key = row["data"], row["case"], row["elements"]
+        gains.setdefault(key, []).append(row["gain_percent"])
+    for (kind, case, size), values in sorted(gains.items()):
         summary.append({"data": kind, "case": case, "elements": size, "mode": "paired",
-                        "metric": "speedup", "unit": "ratio", **summarize(ratios)})
+                        "metric": "gain_percent", "unit": "%", **summarize(values)})
     return summary
 
 
@@ -195,15 +226,28 @@ def plot_results(summary, output, config, plt):
     k = config["parameters"]["snap-time-interval"]
     operations = (
         ("read_seconds", "Lecture brute", "#178566"),
-        ("write_raw_seconds", "Écriture brute", "#2878b5"),
+        ("raw_persistence_seconds", "Écriture brute + fsync", "#2878b5"),
         ("analysis_seconds", "Calcul des statistiques", "#d66a14"),
-        ("write_statistics_seconds", "Écriture des statistiques", "#8554aa"),
+        ("statistics_persistence_seconds", "JSON + fsync", "#8554aa"),
     )
     sizes = sorted({r["elements"] for r in summary})
-    medians = {(r["data"], r["mode"], r["metric"], r["elements"]): r["median"] for r in summary}
+    groups = {(r["data"], r["mode"], r["metric"], r["elements"]): r for r in summary}
 
-    def values(kind, mode, metric):
-        return [medians[kind, mode, metric, size] for size in sizes]
+    def values(kind, mode, metric, key="median"):
+        return [groups[kind, mode, metric, size][key] for size in sizes]
+
+    def plot_band(ax, kind, mode, metric, label, color, *, log=False, marker=None):
+        center = values(kind, mode, metric)
+        if log and not any(center):
+            return
+        lower = values(kind, mode, metric, "min")
+        upper = values(kind, mode, metric, "max")
+        if log:
+            center, lower, upper = ([v if v > 0 else math.nan for v in column]
+                                    for column in (center, lower, upper))
+        ax.plot(sizes, center, color=color, linestyle=STYLES.get(mode, "-"),
+                marker=marker or MARKERS[mode], label=label, linewidth=1.8)
+        ax.fill_between(sizes, lower, upper, color=color, alpha=.12, linewidth=0)
 
     def format_axis(ax, title, ylabel, *, bars=False):
         ax.set(title=title, xlabel="Éléments par direction N", ylabel=ylabel)
@@ -218,55 +262,55 @@ def plot_results(summary, output, config, plt):
     for kind in kinds:
         cadence = f"k = {k}" if kind == "snapshots" else "chaque pas"
         title = f"{titles[kind]} · {cadence}"
-        fig, ax = plt.subplots(figsize=(10, 4.8), layout="constrained")
+        fig, ax = plt.subplots(figsize=(10.5, 4.8), layout="constrained")
         for mode in STYLES:
             for metric, label, color in operations:
-                series = values(kind, mode, metric)
-                # Raw I/O is absent in situ. Keep gaps for any zero timers on a log axis.
-                if any(series):
-                    ax.plot(sizes, [v or math.nan for v in series], color=color, linewidth=2,
-                            linestyle=STYLES[mode], marker=MARKERS[mode], label=f"{label} · {mode}")
+                plot_band(ax, kind, mode, metric, f"{label} · {mode}", color, log=True)
         ax.set_yscale("log")
-        format_axis(ax, f"Coûts par simulation · {title}", "Temps médian (s)")
-        ax.legend(loc="center left", bbox_to_anchor=(1, .5), handlelength=3.5,
+        format_axis(ax, f"Coûts par simulation · {title}", "Temps (s)")
+        ax.legend(loc="center left", bbox_to_anchor=(1, .5), handlelength=3,
                   fontsize=9, frameon=False)
         save(fig, f"costs_{kind}")
 
         fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
         for mode, color in MODE_COLORS.items():
-            ax.plot(sizes, values(kind, mode, "workflow_seconds"), color=color, linewidth=2,
-                    linestyle=STYLES[mode], marker=MARKERS[mode], label=mode)
-        format_axis(ax, f"Workflow complet · {title}", "Temps médian (s)")
+            plot_band(ax, kind, mode, "workflow_seconds", mode, color)
+        format_axis(ax, f"Workflow complet · {title}", "Temps (s)")
         ax.set_ylim(bottom=0)
         ax.legend(handlelength=3.5, frameon=False)
         save(fig, f"total_{kind}")
 
-    fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
-    ax.axhline(1, color="0.4", linestyle=":", label="Durées égales")
-    for kind, color, marker in (("snapshots", "#2878b5", "o"), ("sismograms", "#178566", "s")):
-        if kind in kinds:
-            ax.plot(sizes, values(kind, "paired", "speedup"), color=color, marker=marker,
-                    linewidth=2, label=titles[kind])
-    format_axis(ax, "Accélération du workflow en in-situ", "Rapport médian des temps ad-hoc / in-situ")
-    ax.legend(loc="lower center", bbox_to_anchor=(.5, 1.07), ncol=3, frameon=False)
-    save(fig, "speedup")
+    fig, axes = plt.subplots(1, len(kinds), figsize=(5.4 * len(kinds), 4.2),
+                             squeeze=False, layout="constrained")
+    for ax, kind in zip(axes[0], kinds):
+        ax.axhline(0, color="0.4", linestyle=":", label="Durées égales")
+        plot_band(ax, kind, "paired", "gain_percent", "Médiane et min–max", "#2878b5", marker="o")
+        format_axis(ax, titles[kind], "Gain de temps en in-situ (%)")
+        ax.legend(frameon=False)
+    save(fig, "workflow_gain")
 
-    fig, axes = plt.subplots(len(kinds), 2, figsize=(12, 3.8 * len(kinds)),
+    fig, axes = plt.subplots(len(kinds), 2, figsize=(11, 3.5 * len(kinds)),
                              squeeze=False, layout="constrained")
     for row, kind in enumerate(kinds):
-        for ax, metric, label in zip(axes[row], ("write_seconds", "total_mb"),
-                                     ("Temps médian (s)", "Volume médian (Mo)")):
-            series = {mode: values(kind, mode, metric) for mode in MODE_COLORS}
+        for ax, metric, label in zip(axes[row], ("write_persistence_seconds", "total_mb"),
+                                     ("Écriture + fsync (s)", "Volume (MB)")):
+            minima, maxima = [], []
             for mode, offset in (("ad-hoc", -.19), ("in-situ", .19)):
-                ax.bar([i + offset for i in range(len(sizes))], series[mode],
-                       width=.38, label=mode, color=MODE_COLORS[mode])
-            # Keep the much smaller statistics files visible alongside 3D fields.
-            combined = series["ad-hoc"] + series["in-situ"]
-            if min(combined) > 0 and max(combined) >= 100 * min(combined):
+                center = values(kind, mode, metric)
+                lower = values(kind, mode, metric, "min")
+                upper = values(kind, mode, metric, "max")
+                ax.bar([i + offset for i in range(len(sizes))], center, width=.38,
+                       label=mode, color=MODE_COLORS[mode],
+                       yerr=[[v - lo for v, lo in zip(center, lower)],
+                             [hi - v for v, hi in zip(center, upper)]],
+                       error_kw={"elinewidth": .8, "capsize": 2})
+                minima.extend(lower)
+                maxima.extend(upper)
+            if min(minima) > 0 and max(maxima) >= 100 * min(minima):
                 ax.set_yscale("log")
-                ax.set_ylim(bottom=min(combined) / 10)
+                ax.set_ylim(bottom=min(minima) / 2)
             format_axis(ax, titles[kind], label, bars=True)
-            ax.legend(loc="upper center", bbox_to_anchor=(.5, -.18), ncol=2, frameon=False)
+            ax.legend(frameon=False)
     fig.suptitle("Écritures par simulation · données brutes et statistiques")
     save(fig, "writes")
 
@@ -303,17 +347,22 @@ def plot_precision(precision, output, plt):
         ax.set_ylim(bottom=0)
         ax.grid(alpha=.25)
         ax.legend()
-    fig.suptitle("Sous-échantillonnage des statistiques in-situ · indices 0, k, 2k…")
+    fig.suptitle("Impact de la fréquence des snapshots sur la précision")
     fig.savefig(output / "temporal_precision.svg")
     plt.close(fig)
 
 
 def save_results(output, records, validation, precision):
-    write_csv(output/"runs.csv",[{k:v for k,v in r.items() if k!="measurements"}|r["measurements"] for r in records])
-    summary=comparison_summary(records)
-    write_csv(output/"summary.csv",summary)
-    write_csv(output/"validation.csv",validation)
-    write_csv(output/"precision.csv",precision)
+    pairs = paired_workflow(records)
+    summary = comparison_summary(records, pairs)
+    checkpoint_csv(output / "runs.csv", [
+        {k: v for k, v in row.items() if k != "measurements"} | row["measurements"] for row in records
+    ])
+    checkpoint_csv(output / "workflow_pairs.csv", pairs)
+    checkpoint_csv(output / "summary.csv", summary)
+    checkpoint_csv(output / "validation.csv", validation)
+    if precision:
+        checkpoint_csv(output / "precision.csv", precision)
     return summary
 
 
@@ -335,13 +384,14 @@ def execute(config,size,kind,mode,interval,directory,receivers,analyzer):
     check_storage(config, required)
     directory.mkdir()
     start=perf_counter()
-    run_command(command(config,size,kind,mode,interval,receivers),directory,"simulation")
+    simulation = command(config,size,kind,mode,interval,receivers)
+    run_command([*simulation, "--fsync-outputs"], directory, "simulation")
     if mode=="ad-hoc":
         args=[sys.executable,str(analyzer)]
         args.extend(["--snapshots","snapshots","--dt",str(config["parameters"]["dt"])] if kind=="snapshots" else ["--sismos","sismos.bin"])
-        run_command(args,directory,"analysis")
+        run_command([*args, "--fsync-outputs"], directory, "analysis")
     elapsed=perf_counter()-start
-    return read_run(directory,kind,mode,elapsed,size,config,interval)
+    return read_run(directory,kind,mode,elapsed,size,config,interval,fsync=True)
 
 
 def run_extrema_case(config, size, backend, directory):
@@ -513,6 +563,10 @@ def main():
                 raise ValueError("--data est réservé à la comparaison ad-hoc/in-situ")
             compare_cpu_gpu(config, args.cases, help_result.stdout)
             return
+        if "--fsync-outputs" not in help_result.stdout:
+            raise ValueError("Recompiler semproxy pour disposer de --fsync-outputs")
+        if config["repetitions"] < 5:
+            raise ValueError("La comparaison exige au moins cinq paires par taille et par sortie")
         import numpy  # noqa: F401 — required by analyze.py
         import matplotlib
         matplotlib.use("Agg")
@@ -532,6 +586,14 @@ def main():
         backend = next((line.partition(":")[2].strip().lower() for line in help_result.stdout.splitlines()
                         if line.startswith("Kokkos execution space:")), "vector")
         output, work = start_campaign(f"ad-hoc-vs-in-situ-{backend}", config, peak)
+        environment_path = output / "environment.json"
+        environment = json.loads(environment_path.read_text(encoding="utf-8"))
+        environment.update(tp2_comparison_protocol="persistent_outputs",
+                           filesystem_df=probe("df", "-T", str(work)),
+                           cache_policy="Écritures synchronisées (fsync). Relecture immédiate sans purge du cache.",
+                           timing="Temps mural du workflow, statistiques et persistance incluses. Figures hors chronométrage.")
+        environment_path.write_text(json.dumps(environment, indent=2, ensure_ascii=False) + "\n",
+                                    encoding="utf-8")
         receivers = output / "receivers.txt"
         analyzer=Path(__file__).resolve().parents[1]/"analyze.py"
         records=[]; validation=[]; precision=[]; peak_inputs=[]
@@ -565,7 +627,7 @@ def main():
                         if interval == k:
                             for repeat, stats, samples in ad_hoc_trials:
                                 sampling_validation.append(sampling_validation_row(row, stats, repeat, samples))
-                    write_csv(output / "sampling_validation.csv", sampling_validation)
+                    checkpoint_csv(output / "sampling_validation.csv", sampling_validation)
                     save_results(output,records,validation,precision)
                     finish_trial(reference, output)
         summary=save_results(output,records,validation,precision)

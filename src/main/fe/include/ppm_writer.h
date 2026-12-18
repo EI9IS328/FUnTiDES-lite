@@ -6,10 +6,23 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <stdexcept>
+#include <system_error>
+#include <unistd.h>
 
 struct RGB { uint8_t r, g, b; };
 
 struct SliceNode { float u, v, pressure; };
+
+struct PpmTiming
+{
+  double render_seconds = 0;
+  double write_seconds = 0;
+  double fsync_seconds = 0;
+};
 
 // Coolwarm : bleu → blanc → rouge, t ∈ [0,1]
 inline RGB coolwarm(float t)
@@ -72,16 +85,20 @@ inline void appendByte(std::string& s, uint8_t v)
 
 }  // namespace ppm_detail
 
-// Writes a PPM image of a 2D slice: binary P6 (default) or text P3. 
-//Nodes are assumed to form a regular
+// Writes a PPM image of a 2D slice: binary P6 (default) or text P3.
+// Nodes are assumed to form a regular
 // Cartesian grid (u,v). Each pixel is bilinearly interpolated from the four
 // surrounding nodes; a grid lookup replaces the former search over all nodes,
 // so the cost is O(pixels + nodes) instead of O(pixels * nodes).
 // If the nodes do not form a full grid, the nearest node is used (slow path).
-inline void writeSlicePPM(const std::string& path,
-                          const std::vector<SliceNode>& nodes,
-                          int width, int height, bool binary = true)
+inline PpmTiming writeSlicePPM(const std::string& path,
+                               const std::vector<SliceNode>& nodes,
+                               int width, int height, bool binary = true, bool persist = false)
 {
+  using Clock = std::chrono::steady_clock;
+  const auto start = Clock::now();
+  if (nodes.empty() || width <= 0 || height <= 0)
+    throw std::invalid_argument("Expected a nonempty slice and positive image dimensions");
   float umin = nodes[0].u, umax = umin;
   float vmin = nodes[0].v, vmax = vmin;
   float pmin = nodes[0].pressure, pmax = pmin;
@@ -134,7 +151,9 @@ inline void writeSlicePPM(const std::string& path,
     }
   }
 
+  const auto rendered = Clock::now();
   std::ofstream out(path, std::ios::binary);
+  if (!out) throw std::runtime_error("Cannot open " + path);
   if (binary)
   {
     // P6: three raw bytes per pixel.
@@ -161,4 +180,28 @@ inline void writeSlicePPM(const std::string& path,
       out.write(line.data(), line.size());
     }
   }
+  out.close();
+  if (!out) throw std::runtime_error("Cannot write " + path);
+  const auto written = Clock::now();
+  PpmTiming timing{std::chrono::duration<double>(rendered - start).count(),
+                   std::chrono::duration<double>(written - rendered).count(), 0};
+  if (persist)
+  {
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CLOEXEC);
+    if (fd < 0)
+      throw std::system_error(errno, std::generic_category(), "Cannot open for fsync: " + path);
+    int status;
+    do
+    {
+      status = ::fsync(fd);
+    } while (status < 0 && errno == EINTR);
+    const int sync_error = status < 0 ? errno : 0;
+    const int closed = ::close(fd);
+    if (sync_error)
+      throw std::system_error(sync_error, std::generic_category(), "Cannot fsync " + path);
+    if (closed < 0)
+      throw std::system_error(errno, std::generic_category(), "Cannot close " + path);
+    timing.fsync_seconds = std::chrono::duration<double>(Clock::now() - written).count();
+  }
+  return timing;
 }

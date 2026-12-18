@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <variant>
 
@@ -26,7 +27,10 @@
 struct SemProxyMetrics
 {
   double total_seconds = 0;
+  double initialization_seconds = 0;
   double compute_seconds = 0;
+  bool phase_timers = true;
+  std::vector<double> solver_step_seconds;
   double snapshot_write_seconds = 0;
   double sismogram_write_seconds = 0;
   double snapshot_mb = 0;
@@ -34,6 +38,10 @@ struct SemProxyMetrics
   // The first output requiring the full mesh includes its cost.
   double mesh_mb = 0;
   double mesh_write_seconds = 0;
+  bool fsync_outputs = false;
+  // Full snapshot output includes its one-time mesh. Slice output includes its slice mesh.
+  std::optional<double> snapshot_fsync_seconds, mesh_fsync_seconds, sismogram_fsync_seconds;
+  std::optional<double> slice_fsync_seconds, statistics_fsync_seconds;
   bool in_situ = false;
   std::string outputs = "both";
   int node_count = 0;
@@ -53,6 +61,10 @@ struct SemProxyMetrics
   std::size_t slice_node_count = 0;
   int slice_count = 0;
   double slice_extraction_seconds = 0, slice_write_seconds = 0, slice_mb = 0;
+  std::size_t ppm_count = 0;
+  double ppm_position = 0, ppm_extraction_seconds = 0, ppm_render_seconds = 0, ppm_write_seconds = 0;
+  std::optional<double> ppm_fsync_seconds;
+  std::uintmax_t ppm_bytes = 0;
   std::size_t receiver_count = 0;
   std::string extrema_backend;
   std::string execution_space;
@@ -157,7 +169,7 @@ class SEMproxy
   /// @brief Compresses each receiver signal with RLE (ad-hoc mode only).
   void compressSismogramsRLE();
  private:
-  std::uintmax_t saveMesh();
+  std::uintmax_t saveMesh(bool sync = false);
   void savePeakPressure(const float* values, std::size_t node_count);
   void selectSliceNodes();
   void saveBinarySlice(int timestep, const arrayReal& pressure);
@@ -167,6 +179,10 @@ class SEMproxy
 
   SemProxyMetrics metrics_;
   bool is_in_situ_ = false;
+  bool fsync_outputs_ = false;
+  bool phase_timers_ = true;
+  bool trace_solver_steps_ = false;
+  bool quiet_steps_ = false;
   std::string extrema_backend_;
   std::vector<double> histogram_edges_;
   bool process_snapshots_ = true;

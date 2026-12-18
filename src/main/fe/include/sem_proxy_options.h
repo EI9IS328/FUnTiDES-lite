@@ -18,6 +18,10 @@ class SemProxyOptions
   std::string mesh = "cartesian";
   std::string mode = "ad-hoc";
   std::string outputs = "both";
+  bool fsync_outputs = false;
+  bool no_phase_timers = false;
+  bool trace_solver_steps = false;
+  bool quiet_steps = false;
   std::string histogram_edges_file;
   std::string extrema_backend;  // Empty preserves the existing automatic path.
   float dt = 0.001;
@@ -42,6 +46,7 @@ class SemProxyOptions
   std::string ppm_format = "p6";  // p6 (binary) | p3 (text)
   std::string recepteur_file_ = "";
   int quantize_bits = 0;
+  bool quantization_reference = false;
   bool rle_adaptive = false;  // per snapshot: keep RLE only if smaller
   bool rle = false;
   bool sismos_rle_only = false;
@@ -53,6 +58,14 @@ class SemProxyOptions
       throw std::runtime_error("mode must be ad-hoc or in-situ");
     if (outputs != "both" && outputs != "snapshots" && outputs != "sismograms")
       throw std::runtime_error("outputs must be both, snapshots or sismograms");
+    // The timing control uses the raw snapshot workflow. Advanced analyses
+    // have their own clocks and would invalidate the control.
+    if ((no_phase_timers || trace_solver_steps) &&
+        (mode != "ad-hoc" || outputs != "snapshots" || is_slices_ || slice_bin_ ||
+         peak_pressure || rle || sismos_rle_only || quantize_bits))
+      throw std::runtime_error("Timing controls require ad-hoc snapshots without additional treatments");
+    if (trace_solver_steps && no_phase_timers)
+      throw std::runtime_error("trace-solver-steps requires phase timers");
     if (!histogram_edges_file.empty() && (mode != "in-situ" || outputs == "sismograms"))
       throw std::runtime_error("histogram-edges requires in-situ snapshot analysis");
     if (!extrema_backend.empty())
@@ -74,6 +87,9 @@ class SemProxyOptions
       throw std::runtime_error("quantize-bits must be 0, 8 or 16");
     if (quantize_bits != 0 && outputs == "sismograms")
       throw std::runtime_error("quantize-bits requires snapshot output");
+    if (quantization_reference &&
+        (quantize_bits == 0 || mode != "ad-hoc" || outputs != "snapshots" || rle))
+      throw std::runtime_error("quantization-reference requires ad-hoc snapshots with quantization and no RLE");
     if (rle_adaptive && (quantize_bits == 0 || !rle))
       throw std::runtime_error("rle-adaptive requires --quantize-bits and --rle");
     if (sismos_rle_only && (mode != "ad-hoc" || outputs == "snapshots"))
@@ -120,6 +136,14 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.mode))(
         "outputs", "Outputs/analyses to enable: both (default) | snapshots | sismograms",
         cxxopts::value<std::string>(o.outputs))(
+        "fsync-outputs", "Sync each raw snapshot, mesh, sismogram, binary slice, PPM and statistics file",
+        cxxopts::value<bool>(o.fsync_outputs))(
+        "no-phase-timers", "Disable phase timers for the raw ad-hoc snapshots workflow",
+        cxxopts::value<bool>(o.no_phase_timers))(
+        "trace-solver-steps", "Record the time of each computeOneStep call in metrics.json",
+        cxxopts::value<bool>(o.trace_solver_steps))(
+        "quiet-steps", "Skip periodic pressure diagnostics and their host reads",
+        cxxopts::value<bool>(o.quiet_steps))(
         "histogram-edges", "Text file with one pressure bin edge per line (in-situ snapshots)",
         cxxopts::value<std::string>(o.histogram_edges_file))(
         "extrema-backend", "Measured snapshot extrema: cpu | kokkos (default: automatic, uninstrumented)",
@@ -163,6 +187,8 @@ class SemProxyOptions
         cxxopts::value<std::string>(o.recepteur_file_))(
         "quantize-bits", "Write quantized pressure snapshots with 8 or 16 bits (0 disables)",
         cxxopts::value<int>(o.quantize_bits))(
+        "quantization-reference", "Also save the raw field from the same step for untimed validation",
+        cxxopts::value<bool>(o.quantization_reference))(
         "rle-adaptive", "With --quantize-bits and --rle: write each snapshot "
         "with RLE only when it is smaller than the plain codes",
         cxxopts::value<bool>(o.rle_adaptive))(

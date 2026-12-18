@@ -83,7 +83,7 @@ def measure_signals(folder, sim, rle, compressed):
                             write_s=sim["sismogram_write_seconds"] + rle.get("sismogram_write_seconds", 0))
 
 
-def measure_fields(folder, sim, q, rle, setting, steps):
+def measure_fields(folder, sim, q, rle, setting, steps, *, raw_reference=False):
     nodes = sim["node_count"]
     raw_rle = setting == "raw_rle"
     mesh_bytes = 12 * nodes if setting not in ("none", "raw_rle") else 0
@@ -111,6 +111,11 @@ def measure_fields(folder, sim, q, rle, setting, steps):
 
     volume, series = 0, []
     for i, step in enumerate(steps):
+        if raw_reference:
+            reference = base / f"snapshot_{step}.bin"
+            if reference.stat().st_size != 4 * nodes:
+                raise ValueError(f"Taille du champ brut incorrecte dans {reference}")
+            files.append(reference)
         path = base / f"snapshot_{step}.{extension}"
         size = path.stat().st_size
         files.append(path)
@@ -138,7 +143,8 @@ def measure_fields(folder, sim, q, rle, setting, steps):
         volume += size
         series.append(dict(step=step, time_s=(step + 1) * sim["dt_seconds"], file_bytes=size,
                            encoded=int(encoded), ratio_float32=4 * nodes / size, ratio_same_bits=plain / size))
-    if (round((sim["snapshot_mb"] + rle.get("snapshot_mb", 0)) * 1e6) != volume + mesh_bytes
+    reference_bytes = 4 * nodes * len(steps) if raw_reference else 0
+    if (round((sim["snapshot_mb"] + rle.get("snapshot_mb", 0)) * 1e6) != volume + mesh_bytes + reference_bytes
             or rle.get("snapshot_count", 0) != (len(steps) if raw_rle else 0)
             or (q and (q["snapshot_bytes"] != volume
                        or q["rle_used_count"] != sum(s["encoded"] for s in series)))):
@@ -149,10 +155,14 @@ def measure_fields(folder, sim, q, rle, setting, steps):
                                write_s=sim["snapshot_write_seconds"] + rle.get("write_seconds", 0))
 
 
-def simulate(config, folder, size, setting, receivers):
+def simulate(config, folder, size, setting, receivers, *, raw_reference=False):
     params = config["parameters"]
     signals = setting in SIGNALS
     flags = (SIGNALS if signals else FIELDS)[setting]
+    if raw_reference:
+        if setting not in ("q8", "q16"):
+            raise ValueError("La référence brute accompagne uniquement la quantification simple")
+        flags = [*flags, "--quantization-reference"]
     kind = "sismograms" if signals else "snapshots"
     args = [config["executable"], "--mode", "ad-hoc", "--outputs", kind,
             "--ex", str(size), "--ey", str(size), "--ez", str(size),
@@ -179,7 +189,8 @@ def simulate(config, folder, size, setting, receivers):
     if signals:
         files, series, values = measure_signals(folder, sim, rle, setting == "sismo_rle")
     else:
-        files, series, values = measure_fields(folder, sim, q, rle, setting, steps)
+        files, series, values = measure_fields(folder, sim, q, rle, setting, steps,
+                                               raw_reference=raw_reference)
     values.update(total_s=sim["total_seconds"], compute_s=sim["compute_seconds"],
                   mesh_write_s=sim["mesh_write_seconds"], quantize_s=q.get("quantize_seconds", 0))
     if not all(math.isfinite(v) and v >= 0 for v in values.values()) or not values["total_s"]:
@@ -261,8 +272,14 @@ def plot_results(summary, series, figures):
                       (prefix + "_rle", "Avec RLE"), (prefix + "_adaptive", "RLE adaptatif")]
             ax.axhline(neutral, color="#888888", lw=.9)
             for i, (setting, label) in enumerate(curves):
-                values = [data[n, setting, metric]["median"] for n in sizes]
+                rows = [data[n, setting, metric] for n in sizes]
+                values = [row["median"] for row in rows]
                 ax.plot(sizes, values, styles[i], color=colors[i], label=label, ms=4)
+                if metric in ("net_saved_s", "overhead_pct"):
+                    ax.errorbar(sizes, values,
+                                yerr=[[v - r["min"] for v, r in zip(values, rows)],
+                                      [r["max"] - v for v, r in zip(values, rows)]],
+                                fmt="none", ecolor=colors[i], alpha=.55, elinewidth=.9, capsize=2)
             ax.set(title=f"Quantification {bits} bits", xlabel="Éléments par direction N",
                    ylabel=ylabel, xticks=sizes)
         finish(fig, f"compression_{metric}")
@@ -292,9 +309,13 @@ def plot_results(summary, series, figures):
         ax.axhline(1 if ax is axes[0] else 0, color="#888888", lw=.9)
         for i, (metric, label) in enumerate(metrics):
             factor = 1e6 if metric.endswith("_s") else 1
-            values = [data[n, "sismo_rle", metric]["median"] * factor for n in reference]
+            rows = [data[n, "sismo_rle", metric] for n in reference]
+            values = [r["median"] * factor for r in rows]
             ax.bar([j + (i - .5) * .36 for j in range(len(reference))], values,
-                   width=.36, color=colors[i + 1], label=label)
+                   width=.36, color=colors[i + 1], label=label,
+                   yerr=[[v - r["min"] * factor for v, r in zip(values, rows)],
+                         [r["max"] * factor - v for v, r in zip(values, rows)]],
+                   error_kw={"elinewidth": .8, "capsize": 2})
         ax.set_xticks(range(len(reference)), reference)
         ax.set(xlabel="Éléments par direction N", ylabel=ylabel)
     finish(fig, "compression_sismograms")
@@ -305,7 +326,7 @@ def run(config):
     if "--sismos-rle-only" not in help_text:
         raise ValueError("Recompiler semproxy avec --sismos-rle-only")
     params = config["parameters"]
-    sizes = get_sizes(config)
+    sizes = get_sizes(config, CASES)
     repetitions = config["repetitions"]
     steps = range(0, sample_count(params), params["snap-time-interval"])
     nodes = (params["order"] * sizes[-1][1] + 1)**3

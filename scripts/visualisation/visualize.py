@@ -258,6 +258,9 @@ def main():
     slices = commands.add_parser("slices")
     slices.add_argument("directory", type=Path, help="directory containing slice_mesh.bin and slice_<step>.bin")
     slices.add_argument("--out-dir", type=Path, default=Path("figures"))
+    for output_command in (snapshots, slices):
+        output_command.add_argument("--steps", nargs="+", type=int,
+                                    help="Render only the selected existing time step indices")
     peak = commands.add_parser("peak", help="compare peak pressure with sampled snapshots")
     peak.add_argument("directory", type=Path, help="mesh, peak_pressure.bin and raw snapshots from one run")
     peak.add_argument("--interval", type=int, help="sampling interval in steps (default: saved cadence)")
@@ -276,11 +279,19 @@ def main():
         prefix = "slice_" if binary_slice else "snapshot_"
         if not args.directory.is_dir():
             parser.error(f"Directory does not exist: {args.directory}")
-        paths = sorted(
-            (path for path in args.directory.glob(f"{prefix}*.bin")
-             if path.is_file() and path.stem.removeprefix(prefix).isdigit()),
-            key=lambda path: int(path.stem.removeprefix(prefix)),
-        )
+        if args.steps is None:
+            paths = sorted(
+                (path for path in args.directory.glob(f"{prefix}*.bin")
+                 if path.is_file() and path.stem.removeprefix(prefix).isdigit()),
+                key=lambda path: int(path.stem.removeprefix(prefix)),
+            )
+        else:
+            if any(step < 0 for step in args.steps) or len(set(args.steps)) != len(args.steps):
+                parser.error("--steps requires distinct nonnegative indices")
+            paths = [args.directory / f"{prefix}{step}.bin" for step in sorted(args.steps)]
+            for path in paths:
+                if not path.is_file():
+                    parser.error(f"Missing output for a requested step: {path}")
         if not paths:
             parser.error(f"No {prefix}<step>.bin files found in {args.directory}")
         try:

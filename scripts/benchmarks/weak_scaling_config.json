@@ -1,4 +1,8 @@
 {
+  "protocol": "workflow",
+  "timemax": 0.2,
+  "repetitions": 5,
+  "cpu_ids": [],
   "cases": [
     {"threads": 1, "ex": 20, "ey": 20, "ez": 20},
     {"threads": 2, "ex": 40, "ey": 20, "ez": 20},
