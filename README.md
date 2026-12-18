@@ -127,24 +127,32 @@ Voici l'ordre avec les configurations fournies :
 
 | Ordre | Dossier de campagne | Backend | Simulations |
 |---:|---|---|---:|
-| 1 | `tp1` | CUDA | 35 |
-| 2 | `tp2_comparison` | CUDA | 143 |
-| 3 | `tp2_cpu_gpu` | CUDA | 70 |
-| 4 | `tp2_scalability` | CUDA | 70 |
-| 5 | `tp2_slices` | CUDA | 70 |
-| 6 | `tp2_histogram` | CUDA | 33 |
-| 7 | `tp3_compression` | CUDA | 165 |
-| 8 | `tp3_quantization` | CUDA | 6 |
-| 9 | `tp3_peak_pressure` | CUDA | 33 |
-| 10 | `tp3_ppm_formats` | CUDA | 45 |
-| 11 | `tp2_strong_scaling` | OpenMP | 120 |
-| 12 | `tp2_weak_scaling` | OpenMP | 120 |
-| | Total | | **910** |
+| 1 | `tp2_protocol` | CUDA | 23 |
+| 2 | `tp1` | CUDA | 35 |
+| 3 | `tp2_comparison` | CUDA | 143 |
+| 4 | `tp2_cpu_gpu` | CUDA | 70 |
+| 5 | `tp2_scalability` | CUDA | 70 |
+| 6 | `tp2_slices` | CUDA | 70 |
+| 7 | `tp2_histogram` | CUDA | 33 |
+| 8 | `tp3_compression` | CUDA | 165 |
+| 9 | `tp3_quantization` | CUDA | 6 |
+| 10 | `tp3_peak_pressure` | CUDA | 33 |
+| 11 | `tp3_ppm_formats` | CUDA | 45 |
+| 12 | `tp3_ppm_workflows` | CUDA | 30 |
+| 13 | `tp2_strong_scaling` | OpenMP | 120 |
+| 14 | `tp2_weak_scaling` | OpenMP | 120 |
+| | Total | | **963** |
 
 Les références et essais de précision sont compris. Les essais OpenMP
 mesurent 200 pas chacun. Pour la comparaison des extrema, chaque traitement
 est mesuré dans une simulation CUDA distincte. La durée réelle dépend de la machine.
 Le lanceur affiche la durée de chaque campagne exécutée et celle du lancement.
+Le protocole de mesure est exécuté en premier. Il contient cinq paires avec et
+sans chronomètres, cinq paires de comparaison des pas suivant une sortie pour
+l'étude UVM et un essai VRAM par taille de référence. Les résultats sont dans
+les CSV de `tp2_protocol`, dont `summary.csv`, `uvm_steps.csv` et `vram.csv`.
+Les mesures de VRAM sont des pics observés par échantillonnage et peuvent être
+indisponibles pour une simulation courte. Cette campagne ne produit pas de SVG.
 
 Après interruption, relancer la dernière série depuis la même machine et avec
 les mêmes paramètres :
@@ -153,7 +161,8 @@ les mêmes paramètres :
 bash scripts/benchmarks/run_all.sh --resume
 ```
 
-Le lanceur saute les campagnes terminées. Il peut vérifier et réutiliser le
+Le lanceur vérifie les fichiers de résultats, le nombre d'essais et les SVG
+attendus avant de sauter une campagne terminée. Il peut vérifier et réutiliser le
 build du premier backend restant. Le strong et le weak scaling reprennent aux
 paires d'essais manquantes si la configuration, la machine et le binaire sont
 compatibles. Leurs figures manquantes peuvent être régénérées depuis un CSV
@@ -163,7 +172,9 @@ référence TP1 de la même série. Si cette référence est relancée pendant l
 reprise, la campagne CFL est aussi relancée.
 
 Les mesures et métadonnées sont dans `benchmarks/results/<campagne>/`. Les
-figures publiées sont dans `benchmark/figure/<campagne>/`. Les nouvelles
+figures publiées sont dans `benchmarks/figure/<campagne>/`. Lors du premier
+lancement utilisant ce chemin, les anciennes figures de `benchmark/figure/`
+sont déplacées si le nouveau dossier est absent. Les nouvelles
 séries reçoivent un suffixe numérique lorsqu'il existe déjà des résultats.
 Conserver les CSV, JSON, configurations et figures de la série utilisée dans
 le rapport. Les données binaires temporaires sont retirées après validation
@@ -495,7 +506,7 @@ référence médiane à un thread pour chaque type de sortie et chaque mode.
 Le nombre d'éléments par thread reste fixe. Le nombre de nœuds partagés
 par thread peut varier légèrement et le nombre de récepteurs reste constant.
 
-Avec `run_all.sh`, les figures se trouvent dans `benchmark/figure/`, sous
+Avec `run_all.sh`, les figures se trouvent dans `benchmarks/figure/`, sous
 la campagne correspondante. `--resume` reprend à la première paire incomplète.
 Les CSV complets des anciennes campagnes permettent de régénérer leurs
 figures de workflow. Pour lancer le nouveau protocole après une ancienne
@@ -519,6 +530,15 @@ bilinéairement à partir des quatre nœuds voisins de la coupe.
 Les images des coupes sont écrites en PPM binaire (P6) par défaut. L'option
 `--ppm-format p3` produit le format texte (P3, environ 4 fois plus gros, mêmes pixels).
 `scripts/benchmarks/compare_ppm_formats.py` mesure le coût des deux formats.
+
+Le benchmark `scripts/benchmarks/compare_ppm_workflows.py` compare les images
+P6 générées au cours de la simulation avec celles obtenues à partir de coupes
+binaires relues après la simulation. Les deux chemins utilisent le même rendu
+C++, le même plan XY, les mêmes instants et des images de 512 × 512 pixels.
+Le lanceur compile aussi `render_slice_ppm`. Cinq paires par taille S, M et L
+mesurent le temps du workflow complet et le volume écrit, avec `fsync`.
+Les écarts de pixels sont enregistrés dans `pairs.csv` avant le nettoyage.
+Les figures sont `ppm_workflow_times.svg` et `ppm_workflow_volumes.svg`.
 
 ## TP3 : compression sans perte RLE
 

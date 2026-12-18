@@ -144,7 +144,7 @@ reuse_backend() {
     grep -Fxq 'USE_KOKKOS:BOOL=ON' "$cache" || return 1
     set_backend_affinity "$backend"
     printf 'Vérification du build %s existant\n' "$backend"
-    cmake --build "$BUILD_DIR" --target semproxy --parallel 4 || return 1
+    cmake --build "$BUILD_DIR" --target semproxy render_slice_ppm --parallel 4 || return 1
     verify_backend "$backend" || return 1
 }
 
@@ -164,7 +164,7 @@ build_backend() {
     cmake "${configure_args[@]}" -S "$PROJECT_ROOT" -B "$BUILD_DIR" -G "Unix Makefiles" \
         -DCMAKE_BUILD_TYPE=Release -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF \
         -DENABLE_CUDA="$cuda" -DCOMPILE_SEM=ON
-    cmake --build "$BUILD_DIR" --target semproxy --parallel 4
+    cmake --build "$BUILD_DIR" --target semproxy render_slice_ppm --parallel 4
     verify_backend "$backend" || \
         fail "Le backend compilé ne correspond pas à $expected."
 }

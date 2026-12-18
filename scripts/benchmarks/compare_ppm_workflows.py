@@ -205,6 +205,7 @@ def plot_results(summary, figures):
             ax.bar(x, raw, bottom=image, width=.36, color="#98b9d1", label="Coupes binaires · ad-hoc")
     decorate(ax, "Volume écrit (MB)")
     ax.set_xticks(list(indices), sizes)
+    ax.set_xlim(-.5, len(sizes) - .5)
     ax.set_title("Données écrites pour produire les images P6")
     ax.legend(frameon=False)
     ad_bytes = np.array(get("ad-hoc", "total_bytes"))
