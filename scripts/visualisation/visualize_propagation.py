@@ -55,7 +55,7 @@ def main():
                         help="Pas de temps réellement utilisé, en secondes")
     parser.add_argument("--z", type=float,
                         help="Plan disponible le plus proche ; milieu du domaine par défaut")
-    parser.add_argument("--output", type=Path, default=Path("figures/propagation.svg"))
+    parser.add_argument("--output", type=Path, default=Path("figures/propagation.pdf"))
     args = parser.parse_args()
     if args.steps[0] < 0 or not args.steps[0] < args.steps[1] < args.steps[2]:
         parser.error("--steps : trois indices distincts, croissants et positifs ou nuls")
@@ -63,8 +63,8 @@ def main():
         parser.error("--dt doit être fini et strictement positif")
     if args.z is not None and not math.isfinite(args.z):
         parser.error("--z doit être fini")
-    if args.output.suffix.lower() not in (".svg", ".png", ".pdf"):
-        parser.error("--output doit finir par .svg, .png ou .pdf")
+    if args.output.suffix.lower() not in (".pdf", ".png", ".pdf"):
+        parser.error("--output doit finir par .pdf, .png ou .pdf")
 
     try:
         import matplotlib

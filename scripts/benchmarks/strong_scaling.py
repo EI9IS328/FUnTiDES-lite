@@ -180,7 +180,7 @@ def plot_compute(summary, output, config, plt, *, weak):
     ax.grid(axis="y", alpha=.22)
     ax.spines[["top", "right"]].set_visible(False)
     ax.legend(frameon=False)
-    fig.savefig(output / ("weak_scaling.svg" if weak else "strong_scaling.svg"))
+    fig.savefig(output / ("weak_scaling.pdf" if weak else "strong_scaling.pdf"))
     plt.close(fig)
 
 
@@ -253,7 +253,7 @@ def plot_scaling(summary, output, config, plt, threads, workload, *, weak=False)
         cadence = f"k = {config['parameters']['snap-time-interval']}" if kind == "snapshots" else "chaque pas"
         fig.suptitle(f"{title} · {scaling} scaling OpenMP · {workload} · {cadence}\nMédiane et min–max",
                      weight="bold")
-        fig.savefig(output / f"{scaling}_scaling_{kind}.svg")
+        fig.savefig(output / f"{scaling}_scaling_{kind}.pdf")
         plt.close(fig)
 
 
@@ -324,7 +324,7 @@ def saved_trials(path, plan, protocol=None):
 def write_scaling_outputs(config, records, output, figures, *, weak):
     compute = config.get("protocol") == "compute"
     prefix = "weak" if weak else "strong"
-    names = [f"{prefix}_scaling.svg"] if compute else [f"{prefix}_scaling_{kind}.svg" for kind in KINDS]
+    names = [f"{prefix}_scaling.pdf"] if compute else [f"{prefix}_scaling_{kind}.pdf" for kind in KINDS]
     paths = [figures / name for name in names]
     report = output / "summary.csv"
     if any(p.is_symlink() for p in [report, *paths]):

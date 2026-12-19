@@ -134,7 +134,7 @@ def plot_snapshots(paths, requested_z, out_dir, *, binary_slice=False):
         ax.set(xlabel=xlabel, ylabel=ylabel, title=f"Pression au pas {step} — {normal} = {position:g}")
         ax.set_aspect("equal")
         fig.colorbar(image, ax=ax, label="Pression")
-        output = out_dir / f"{path.stem}.svg"
+        output = out_dir / f"{path.stem}.pdf"
         fig.savefig(output, bbox_inches="tight")
         plt.close(fig)
         render_seconds += perf_counter() - start_visualization
@@ -233,7 +233,7 @@ def plot_peak(directory, interval, requested_z, out_dir, *, filename=None):
         ax.set(xlabel="x (m)", ylabel="y (m)", aspect="equal")
     fig.suptitle(f"Maximum temporel de |p| · coupe à z = {z:g} m")
     out_dir.mkdir(parents=True, exist_ok=True)
-    output = out_dir / (filename or f"peak_pressure_k{interval}.svg")
+    output = out_dir / (filename or f"peak_pressure_k{interval}.pdf")
     fig.savefig(output)
     plt.close(fig)
     print(f"Erreur maximale 3D : {stats['maximum_absolute_error']:.6g}")
@@ -248,7 +248,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     sismos = commands.add_parser("sismos")
     sismos.add_argument("bin", type=Path)
-    sismos.add_argument("--output", type=Path, default=Path("sismos.svg"))
+    sismos.add_argument("--output", type=Path, default=Path("sismos.pdf"))
     snapshots = commands.add_parser("snapshots")
     snapshots.add_argument(
         "directory", type=Path, help="directory containing snapshot_<step>.bin files"

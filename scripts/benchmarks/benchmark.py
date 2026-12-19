@@ -193,13 +193,13 @@ def plot_summary(summary, output, plt):
         draw(ax, f"{read}_analysis_seconds", "Analyse", colors["analysis"])
         format_axis(ax, title, "Temps (s)", log_y=True)
     fig.suptitle("Workflow ad-hoc (médiane et min–max)")
-    save(fig, "workflow_times.svg")
+    save(fig, "workflow_times.pdf")
 
     fig, ax = plt.subplots(figsize=(8, 4.5))
     draw(ax, "io_share_percent", "Médiane et min–max")
     ax.set_ylim(bottom=0, top=min(100, ax.get_ylim()[1]))
     format_axis(ax, "Part des E/S binaires dans le workflow ad-hoc", "Part du temps total (%)")
-    save(fig, "io_share.svg")
+    save(fig, "io_share.pdf")
 
     fig, axes = plt.subplots(1, 2, figsize=(9, 4))
     for ax, prefix, title in zip(axes, ("snapshot", "sismogram"), ("Snapshots", "Sismogrammes")):
@@ -207,7 +207,7 @@ def plot_summary(summary, output, plt):
         draw(ax, f"{prefix}_persistence_seconds", "Écriture + fsync", colors["analysis"])
         format_axis(ax, title, "Temps (s)", log_y=True)
     fig.suptitle("Coût de la persistance (médiane et min–max)")
-    save(fig, "write_persistence.svg")
+    save(fig, "write_persistence.pdf")
 
     fig, ax = plt.subplots(figsize=(8, 4.5))
     for key, label, color in (("snapshot", "Snapshots avec maillage", "#2878b5"),
@@ -215,14 +215,14 @@ def plot_summary(summary, output, plt):
         ax.plot(nodes, [r["median"] for r in series(f"{key}_mb")], "o-", color=color,
                 markersize=4, label=label)
     format_axis(ax, "Volumes binaires par essai", "Volume (MB)", log_y=True)
-    save(fig, "volume_model.svg")
+    save(fig, "volume_model.pdf")
 
 
 def save_examples(directory, figures, steps, dt):
     """Render the first S/M/L trial outside the timed workflow."""
     scripts = Path(__file__).resolve().parents[1] / "visualisation"
     visualizer = str(scripts / "visualize.py")
-    sismos = figures / f"sismos_{directory.name}.svg"
+    sismos = figures / f"sismos_{directory.name}.pdf"
     run_command([sys.executable, visualizer, "sismos", "sismos.bin", "--output", str(sismos)],
                 directory, "sismos")
     if len(steps) < 3:
@@ -230,16 +230,16 @@ def save_examples(directory, figures, steps, dt):
         run_command([sys.executable, visualizer, "snapshots", "snapshots", "--out-dir", "figures"],
                     directory, "snapshots")
         for step in steps:
-            shutil.copyfile(directory / "figures" / f"snapshot_{step}.svg",
-                            figures / f"snapshot_{step}_{directory.name}.svg")
-        # finish_trial verifies and removes the local renders including sismos.svg.
-        shutil.copyfile(sismos, directory / "sismos.svg")
+            shutil.copyfile(directory / "figures" / f"snapshot_{step}.pdf",
+                            figures / f"snapshot_{step}_{directory.name}.pdf")
+        # finish_trial verifies and removes the local renders including sismos.pdf.
+        shutil.copyfile(sismos, directory / "sismos.pdf")
         return steps
     # The default 5 Hz source peaks at 0.2 s. Show the outgoing wave afterwards.
     selected = [min(steps, key=lambda i: abs((i + 1) * dt - t)) for t in (0.4, 0.6, 0.8)]
     if len(set(selected)) < 3:
         selected = [steps[0], steps[len(steps) // 2], steps[-1]]
-    target = figures / f"propagation_{directory.name}.svg"
+    target = figures / f"propagation_{directory.name}.pdf"
     run_command([sys.executable, str(scripts / "visualize_propagation.py"), "snapshots",
                  "--steps", *map(str, selected), "--dt", str(dt), "--output", str(target)],
                 directory, "propagation")

@@ -126,7 +126,7 @@ def accuracy(config, case, size, directory, cadence, figures):
         if k % cadence:
             continue  # No ad-hoc k=1 measurement for L with the default configuration.
         if k == reference:
-            stats = plot_peak(folder, k, None, figures, filename=f"peak_map_{case}.svg")
+            stats = plot_peak(folder, k, None, figures, filename=f"peak_map_{case}.pdf")
         else:
             stats = compare_peak(folder, k)[-1]
         count = len(range(0, steps, k))
@@ -140,7 +140,7 @@ def plot_results(summary, precision, reference, figures):
     def save(fig, ax, name):
         ax.grid(axis="y", alpha=.22)
         ax.set_axisbelow(True)
-        fig.savefig(figures / f"peak_{name}.svg")
+        fig.savefig(figures / f"peak_{name}.pdf")
         plt.close(fig)
 
     overhead = [r for r in summary if r["metric"] == "overhead_percent"]

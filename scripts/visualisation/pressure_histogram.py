@@ -240,8 +240,8 @@ def main():
             parser.error("En in-situ, les temps et les bornes sont lus dans le JSON du solveur")
     elif args.steps is None or args.dt is None:
         parser.error("L'analyse ad-hoc demande --steps et --dt")
-    if args.output.suffix.lower() not in (".png", ".svg", ".pdf"):
-        parser.error("--output doit finir par .png, .svg ou .pdf")
+    if args.output.suffix.lower() not in (".png", ".pdf", ".pdf"):
+        parser.error("--output doit finir par .png, .pdf ou .pdf")
     json_path = args.output.with_suffix(".json")
     if json_path.name == "metrics.json":
         parser.error("Choisir un autre nom de sortie pour conserver metrics.json")

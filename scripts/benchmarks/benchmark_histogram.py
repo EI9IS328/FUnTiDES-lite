@@ -179,7 +179,7 @@ def run(config):
             summary.append(dict(case=case, size=size, metric=metric,
                                 **summarize(p[metric] for p in pairs)))
         write_csv(output / "summary.csv", summary)
-    plot_distributions(references, output / "figures/histogram_evolution.svg")
+    plot_distributions(references, output / "figures/histogram_evolution.pdf")
     finish_campaign(output, work, 2 * len(CASES) * config["repetitions"])
     return output
 

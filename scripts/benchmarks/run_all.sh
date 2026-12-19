@@ -164,7 +164,7 @@ try:
         "tp3_peak_pressure": ["precision.csv"],
         "tp3_ppm_workflows": ["pairs.csv"],
     }.get(campaign, []))
-    files = [output / name for name in reports] + [figures / f"{name}.svg" for name in expected]
+    files = [output / name for name in reports] + [figures / f"{name}.pdf" for name in expected]
     complete = all(not path.is_symlink() and path.is_file() and path.stat().st_size for path in files)
     if complete:
         repetitions = config["repetitions"]
@@ -222,8 +222,8 @@ try:
             name, number = pairs[campaign]
             complete = complete and len(rows(name)) == number * repetitions
         if complete:
-            complete = all(ElementTree.parse(figures / f"{name}.svg").getroot().tag.endswith("}svg")
-                           for name in expected)
+            complete = all((figures / f"{name}.pdf").read_bytes().startswith(b"%PDF")
+                        for name in expected)
         if campaign == "tp3_ppm_formats":
             complete = complete and config.get("ppm_sizes") == sorted(config["sizes"].values())
         if campaign == "tp2_protocol":

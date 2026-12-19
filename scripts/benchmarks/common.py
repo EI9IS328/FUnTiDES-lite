@@ -338,9 +338,9 @@ def finish_trial(directory, output, *, render_steps=(), render_kind="both", peak
     if render_kind not in ("both", "snapshots", "slices"):
         raise ValueError(f"Type de rendu inconnu : {render_kind}")
     prefix = "slice" if render_kind == "slices" else "snapshot"
-    renders = [figures / f"{prefix}_{step}.svg" for step in render_steps]
+    renders = [figures / f"{prefix}_{step}.pdf" for step in render_steps]
     if renders and render_kind == "both":
-        renders.append(directory / "sismos.svg")
+        renders.append(directory / "sismos.pdf")
     for path in renders:
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError(f"Rendu absent ou invalide : {path}")
@@ -377,7 +377,7 @@ def finish_campaign(output, work, expected_runs):
         count = sum(1 for _ in csv.DictReader(source))
     if count != expected_runs:
         raise ValueError(f"{output} : {count} essais enregistrés sur {expected_runs} attendus")
-    figures = list((output / "figures").glob("*.svg"))
+    figures = list((output / "figures").glob("*.pdf"))
     if not figures or any(not p.stat().st_size for p in [output / "summary.csv", *figures]):
         raise ValueError(f"Synthèse ou figures incomplètes dans {output}")
     # rmdir never removes an unexpected file or a previous campaign.

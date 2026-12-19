@@ -150,7 +150,7 @@ def run(config, sizes, out):
                 write_csv(output / "runs.csv", records)
         summary.extend(summarize_trials(trials))
         write_csv(output / "summary.csv", summary)
-    plot_summary(summary, sizes, output / "figures/ppm_formats.svg")
+    plot_summary(summary, sizes, output / "figures/ppm_formats.pdf")
     finish_campaign(output, work, len(sizes) * len(SETTINGS) * config["repetitions"])
 
 
