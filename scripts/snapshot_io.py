@@ -6,7 +6,7 @@ import struct
 import numpy as np
 
 
-def load_mesh(path):
+def load_mesh(path, *, check_finite=True):
     """Read one (x, y, z) triplet per node, in snapshot pressure order."""
     path = Path(path)
     size = path.stat().st_size
@@ -16,12 +16,12 @@ def load_mesh(path):
     if coordinates.size != size // 4:
         raise ValueError(f"Incomplete mesh: {path}")
     coordinates = coordinates.reshape(-1, 3)
-    if not np.all(np.isfinite(coordinates)):
+    if check_finite and not np.all(np.isfinite(coordinates)):
         raise ValueError(f"Nonfinite mesh coordinates: {path}")
     return coordinates
 
 
-def load_snapshot(path, node_count):
+def load_snapshot(path, node_count, *, check_finite=True):
     """Read pressures and require exactly one value per mesh node."""
     path = Path(path)
     if path.suffix == ".qbin":
@@ -31,7 +31,7 @@ def load_snapshot(path, node_count):
     pressures = np.fromfile(path, dtype="=f4")
     if pressures.size != node_count:
         raise ValueError(f"Incomplete snapshot: {path}")
-    if not np.all(np.isfinite(pressures)):
+    if check_finite and not np.all(np.isfinite(pressures)):
         raise ValueError(f"Nonfinite snapshot pressures: {path}")
     return pressures
 

@@ -1,4 +1,4 @@
-"""Benchmark the full TP1 simulation and both visualizations."""
+"""Benchmark TP1 simulation and offline pressure statistics."""
 import argparse
 import json
 import math
@@ -7,23 +7,28 @@ import shutil
 import sys
 from time import perf_counter
 
-from common import (CASES, check_storage, finish_campaign, finish_trial, get_sizes,
-                    load_config, run_command, start_campaign, summarize, write_csv)
-from estimate_storage import raw_run_bytes
+from common import (CASES, checkpoint_csv, check_storage, finish_campaign, finish_trial, get_sizes,
+                    load_config, probe, run_command, start_campaign, summarize)
+from estimate_storage import raw_run_bytes, sample_count
 
 
 METRICS = {
     "total_seconds": ("simulation", "total_seconds"),
+    "initialization_seconds": ("simulation", "initialization_seconds"),
     "compute_seconds": ("simulation", "compute_seconds"),
     "snapshot_write_seconds": ("simulation", "snapshot_write_seconds"),
     "sismogram_write_seconds": ("simulation", "sismogram_write_seconds"),
+    "snapshot_fsync_seconds": ("simulation", "snapshot_fsync_seconds"),
+    "sismogram_fsync_seconds": ("simulation", "sismogram_fsync_seconds"),
     "snapshot_mb": ("simulation", "snapshot_mb"),
     "sismogram_mb": ("simulation", "sismogram_mb"),
+    "statistics_write_seconds": ("ad_hoc", "statistics", "output_file", "write_seconds"),
+    "statistics_fsync_seconds": ("ad_hoc", "statistics", "output_file", "fsync_seconds"),
+    "statistics_mb": ("ad_hoc", "statistics", "output_file", "size_mb"),
     **{
-        f"{kind}_{phase}_seconds": ("ad_hoc", "visualization", report_kind, f"{report_phase}_seconds")
+        f"{kind}_{phase}_seconds": ("ad_hoc", "statistics", report_kind, f"{phase}_seconds")
         for kind, report_kind in (("snapshots", "snapshots"), ("sismos", "sismograms"))
-        for phase, report_phase in (("read", "read"), ("analysis", "preparation"),
-                                    ("visualization", "render"))
+        for phase in ("read", "analysis")
     },
 }
 
@@ -57,7 +62,7 @@ def check_volumes(directory, sim, expected_nodes):
     return snapshot_bytes, sismogram_bytes
 
 
-def read_metrics(path, workflow_seconds, expected_nodes):
+def read_metrics(path, workflow_seconds, expected_nodes, params):
     report = json.loads(path.read_text(encoding="utf-8"))
     values = {}
     for name, parts in METRICS.items():
@@ -72,14 +77,26 @@ def read_metrics(path, workflow_seconds, expected_nodes):
     for name in ("compute_seconds", "snapshot_write_seconds", "snapshots_read_seconds"):
         if values[name] <= 0:
             raise ValueError(f"Durée nulle pour {name} dans {path}")
-    snapshot_bytes, sismogram_bytes = check_volumes(path.parent, report["simulation"], expected_nodes)
-    # Binary data only. Mesh I/O is included once, SVG output belongs to rendering.
+    sim = report["simulation"]
+    if (sim["fsync_outputs"] is not True or sim["outputs"] != "both" or report["in_situ"] is not None
+            or sim["sample_count"] != sample_count(params)
+            or sim["snapshot_interval"] != params["snap-time-interval"]):
+        raise ValueError(f"Protocole TP1 inattendu dans {path}")
+    snapshot_bytes, sismogram_bytes = check_volumes(path.parent, sim, expected_nodes)
+    stats_path = path.with_name("statistics_ad-hoc.json")
+    if stats_path.stat().st_size != round(values["statistics_mb"] * 1e6):
+        raise ValueError(f"Taille des statistiques incohérente dans {path.parent}")
+    # Binary I/O includes the mesh exactly once. Statistics JSON is timed separately.
+    values["snapshot_persistence_seconds"] = values["snapshot_write_seconds"] + values["snapshot_fsync_seconds"]
+    values["sismogram_persistence_seconds"] = values["sismogram_write_seconds"] + values["sismogram_fsync_seconds"]
+    values["statistics_persistence_seconds"] = values["statistics_write_seconds"] + values["statistics_fsync_seconds"]
     io_seconds = sum(values[name] for name in (
-        "snapshot_write_seconds", "sismogram_write_seconds",
+        "snapshot_persistence_seconds", "sismogram_persistence_seconds",
         "snapshots_read_seconds", "sismos_read_seconds",
     ))
     workflow = {
         "workflow_seconds": workflow_seconds,
+        "statistics_analysis_seconds": values["snapshots_analysis_seconds"] + values["sismos_analysis_seconds"],
         "io_seconds": io_seconds,
         "io_compute_ratio": io_seconds / values["compute_seconds"],
         "io_share_percent": 100 * io_seconds / workflow_seconds,
@@ -97,7 +114,7 @@ def read_metrics(path, workflow_seconds, expected_nodes):
 
 
 def save_results(records, output):
-    write_csv(output / "runs.csv", records)
+    checkpoint_csv(output / "runs.csv", records)
     groups = {}
     for row in records:
         groups.setdefault(row["elements"], []).append(row)
@@ -111,24 +128,49 @@ def save_results(records, output):
             summary.append({"size": first["size"], "elements": size, "nodes": first["nodes"],
                             "metric": metric, **summarize(t[metric] for t in trials),
                             "unit": units[metric.rsplit("_", 1)[-1]]})
-    write_csv(output / "summary.csv", summary)
+    checkpoint_csv(output / "summary.csv", summary)
     return summary
 
 
-def plot_summary(summary, output, plt):
-    nodes = sorted({row["nodes"] for row in summary})
+def write_extrapolation(config, output):
+    params = config["parameters"]
+    nodes = 19_000_000_000
+    samples = sample_count(params)
+    snapshots = len(range(0, samples, params["snap-time-interval"]))
+    checkpoint_csv(output / "volume_extrapolation.csv", [{
+        "nodes": nodes, "samples": samples,
+        "snapshot_interval_steps": params["snap-time-interval"], "snapshots": snapshots,
+        "one_field_gb": 4 * nodes / 1e9, "mesh_gb": 12 * nodes / 1e9,
+        "fields_gb": 4 * nodes * snapshots / 1e9,
+        "fields_with_mesh_gb": nodes * (12 + 4 * snapshots) / 1e9,
+    }])
 
-    def medians(name):
-        return [r["median"] for r in summary if r["metric"] == name]
+
+def plot_summary(summary, output, plt):
+    from matplotlib.ticker import LogFormatterSciNotation, LogLocator, NullFormatter
+
+    nodes = sorted({row["nodes"] for row in summary})
+    colors = {"write": "#2878b5", "read": "#008371", "analysis": "#d66a14"}
+
+    def series(metric):
+        return sorted((row for row in summary if row["metric"] == metric), key=lambda row: row["nodes"])
+
+    def draw(ax, metric, label, color=None):
+        rows = series(metric)
+        line, = ax.plot(nodes, [r["median"] for r in rows], "o-", label=label, color=color, markersize=4)
+        ax.fill_between(nodes, [r["min"] for r in rows], [r["max"] for r in rows],
+                        color=line.get_color(), alpha=.16, linewidth=0)
 
     def format_axis(ax, title, ylabel, log_y=False):
-        ax.set(title=title, xlabel="Nombre de nœuds", ylabel=ylabel)
-        ax.set_xscale("log")
+        ax.set(title=title, xlabel="Nombre de nœuds", ylabel=ylabel, xscale="log")
+        ax.xaxis.set_major_locator(LogLocator(base=10, subs=(1, 2, 5), numticks=8))
+        ax.xaxis.set_minor_formatter(NullFormatter())
+        ax.xaxis.set_major_formatter(LogFormatterSciNotation(minor_thresholds=(math.inf, math.inf)))
         if log_y:
             ax.set_yscale("log")
-        ax.grid(True, alpha=0.25)
+        ax.grid(axis="y", alpha=0.25)
         if ax.get_legend_handles_labels()[1]:
-            ax.legend(fontsize="small")
+            ax.legend(fontsize="small", frameon=False)
 
     def save(fig, filename):
         fig.tight_layout()
@@ -136,68 +178,74 @@ def plot_summary(summary, output, plt):
         plt.close(fig)
 
     fig, axes = plt.subplots(1, 3, figsize=(14, 4.5))
-    for metric, label in (("workflow_seconds", "Workflow complet"),
-                          ("total_seconds", "Simulation C++"), ("compute_seconds", "Calcul")):
-        axes[0].plot(nodes, medians(metric), "o-", label=label)
-    format_axis(axes[0], "Durées globales", "Temps médian (s)", log_y=True)
+    for metric, label in (("workflow_seconds", "Workflow complet"), ("compute_seconds", "Calcul du solveur"),
+                          ("initialization_seconds", "Initialisation"),
+                          ("statistics_analysis_seconds", "Calcul des statistiques"),
+                          ("statistics_persistence_seconds", "JSON (écriture + fsync)")):
+        draw(axes[0], metric, label)
+    format_axis(axes[0], "Durées globales", "Temps (s)", log_y=True)
     for ax, title, write, read in (
         (axes[1], "Snapshots", "snapshot", "snapshots"),
         (axes[2], "Sismogrammes", "sismogram", "sismos"),
     ):
-        for metric, label in ((f"{write}_write_seconds", "Écriture binaire"),
-                              (f"{read}_read_seconds", "Lecture binaire"),
-                              (f"{read}_analysis_seconds", "Préparation"),
-                              (f"{read}_visualization_seconds", "Rendu et sauvegarde SVG")):
-            ax.plot(nodes, medians(metric), "o-", label=label)
-        format_axis(ax, title, "Temps médian (s)", log_y=True)
+        draw(ax, f"{write}_persistence_seconds", "Écriture + fsync", colors["write"])
+        draw(ax, f"{read}_read_seconds", "Relecture immédiate", colors["read"])
+        draw(ax, f"{read}_analysis_seconds", "Analyse", colors["analysis"])
+        format_axis(ax, title, "Temps (s)", log_y=True)
+    fig.suptitle("Workflow ad-hoc (médiane et min–max)")
     save(fig, "workflow_times.svg")
 
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.plot(nodes, medians("io_share_percent"), "o-")
-    ax.set_ylim(bottom=0)
-    format_axis(ax, "Part des E/S binaires dans le workflow ad-hoc", "Part médiane (%)")
+    draw(ax, "io_share_percent", "Médiane et min–max")
+    ax.set_ylim(bottom=0, top=min(100, ax.get_ylim()[1]))
+    format_axis(ax, "Part des E/S binaires dans le workflow ad-hoc", "Part du temps total (%)")
     save(fig, "io_share.svg")
 
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.plot(nodes, medians("snapshot_mb"), "o-", label="Snapshots avec maillage")
-    ax.plot(nodes, medians("sismogram_mb"), "s-", label="Sismogrammes")
-    format_axis(ax, "Volumes binaires écrits", "Volume (MB)", log_y=True)
-    save(fig, "volumes.svg")
+    fig, axes = plt.subplots(1, 2, figsize=(9, 4))
+    for ax, prefix, title in zip(axes, ("snapshot", "sismogram"), ("Snapshots", "Sismogrammes")):
+        draw(ax, f"{prefix}_write_seconds", "Écriture", colors["write"])
+        draw(ax, f"{prefix}_persistence_seconds", "Écriture + fsync", colors["analysis"])
+        format_axis(ax, title, "Temps (s)", log_y=True)
+    fig.suptitle("Coût de la persistance (médiane et min–max)")
+    save(fig, "write_persistence.svg")
 
     fig, ax = plt.subplots(figsize=(8, 4.5))
-    for key, label, color in (("snapshot", "Snapshots", "C0"), ("sismogram", "Sismogrammes", "C1")):
-        ax.plot(nodes, medians(f"theoretical_{key}_mb"), color=color, label=f"{label} · modèle")
-        ax.plot(nodes, medians(f"{key}_mb"), "o", color=color, fillstyle="none",
-                markersize=9, label=f"{label} · mesures")
-    format_axis(ax, "Modèle de stockage et volumes mesurés", "Volume (MB)", log_y=True)
+    for key, label, color in (("snapshot", "Snapshots avec maillage", "#2878b5"),
+                              ("sismogram", "Sismogrammes", "#d66a14")):
+        ax.plot(nodes, [r["median"] for r in series(f"{key}_mb")], "o-", color=color,
+                markersize=4, label=label)
+    format_axis(ax, "Volumes binaires par essai", "Volume (MB)", log_y=True)
     save(fig, "volume_model.svg")
-
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    ax.plot(nodes, medians("snapshot_write_gbps"), "o-", label="Écriture")
-    ax.plot(nodes, medians("snapshot_read_gbps"), "s-", label="Lecture")
-    ax.set_ylim(bottom=0)
-    format_axis(ax, "Débits effectifs des snapshots avec maillage", "Débit médian (GB/s)")
-    save(fig, "throughput.svg")
 
 
 def save_examples(directory, figures, steps, dt):
-    """Keep the first S/M/L trial at the same physical times, outside timing."""
-    shutil.copyfile(directory / "sismos.svg", figures / f"sismos_{directory.name}.svg")
+    """Render the first S/M/L trial outside the timed workflow."""
+    scripts = Path(__file__).resolve().parents[1] / "visualisation"
+    visualizer = str(scripts / "visualize.py")
+    sismos = figures / f"sismos_{directory.name}.svg"
+    run_command([sys.executable, visualizer, "sismos", "sismos.bin", "--output", str(sismos)],
+                directory, "sismos")
     if len(steps) < 3:
+        # The visualizer only renders the one or two available fields here.
+        run_command([sys.executable, visualizer, "snapshots", "snapshots", "--out-dir", "figures"],
+                    directory, "snapshots")
         for step in steps:
             shutil.copyfile(directory / "figures" / f"snapshot_{step}.svg",
                             figures / f"snapshot_{step}_{directory.name}.svg")
-        return
+        # finish_trial verifies and removes the local renders including sismos.svg.
+        shutil.copyfile(sismos, directory / "sismos.svg")
+        return steps
     # The default 5 Hz source peaks at 0.2 s. Show the outgoing wave afterwards.
     selected = [min(steps, key=lambda i: abs((i + 1) * dt - t)) for t in (0.4, 0.6, 0.8)]
     if len(set(selected)) < 3:
         selected = [steps[0], steps[len(steps) // 2], steps[-1]]
-    script = Path(__file__).resolve().parents[1] / "visualisation" / "visualize_propagation.py"
     target = figures / f"propagation_{directory.name}.svg"
-    run_command([sys.executable, str(script), "snapshots", "--steps", *map(str, selected),
-                 "--dt", str(dt), "--output", str(target)], directory, "propagation")
-    if not target.stat().st_size:
-        raise ValueError(f"Figure de propagation vide : {target}")
+    run_command([sys.executable, str(scripts / "visualize_propagation.py"), "snapshots",
+                 "--steps", *map(str, selected), "--dt", str(dt), "--output", str(target)],
+                directory, "propagation")
+    if not target.stat().st_size or not sismos.stat().st_size:
+        raise ValueError(f"Figure de visualisation vide pour {directory.name}")
+    return ()
 
 
 def main():
@@ -213,10 +261,24 @@ def main():
         import matplotlib.pyplot as plt
 
         sizes = get_sizes(config)
+        params = config["parameters"]
         interval = config["parameters"]["snap-time-interval"]
+        if config["repetitions"] < 5:
+            raise ValueError("Le benchmark TP1 demande au moins cinq répétitions par taille")
+        help_text = probe(config["executable"], "--help") or ""
+        if "--fsync-outputs" not in help_text:
+            raise ValueError("Recompiler semproxy pour disposer de --fsync-outputs")
         peak = raw_run_bytes(config, sizes[-1][1], "both", interval, extra_step=True)
         output, work = start_campaign("tp1-ad-hoc", config, peak)
-        visualizer = str(Path(__file__).resolve().parents[1] / "visualisation" / "visualize.py")
+        environment_path = output / "environment.json"
+        environment = json.loads(environment_path.read_text(encoding="utf-8"))
+        environment.update(tp1_protocol="offline_statistics",
+                           filesystem_df=probe("df", "-T", str(work)),
+                           cache_policy="Écritures synchronisées (fsync). Relecture immédiate sans purge du cache.",
+                           timing="Temps mural de la simulation et de l'analyse Python. Figures hors chronométrage.")
+        environment_path.write_text(json.dumps(environment, indent=2, ensure_ascii=False) + "\n",
+                                    encoding="utf-8")
+        analyzer = str(Path(__file__).resolve().parents[1] / "analyze.py")
         records = []
         for case, size in sizes:
             required = raw_run_bytes(config, size, "both", interval, extra_step=True)
@@ -227,28 +289,29 @@ def main():
                 print(f"{case} : essai {repeat}/{config['repetitions']} — {directory}", flush=True)
                 command = [config["executable"], "--ex", str(size), "--ey", str(size),
                            "--ez", str(size), "--mesh", "cartesian",
-                           "--method", "sem", "--implem", "makutu"]
-                for name, value in config["parameters"].items():
+                           "--method", "sem", "--implem", "makutu", "--mode", "ad-hoc",
+                           "--outputs", "both", "--fsync-outputs"]
+                for name, value in params.items():
                     command.extend([f"--{name}", str(value)])
                 command.extend(["--recepteur", str(output / "receivers.txt"),
                                 "--is-snapshots", "--snap-folder", "snapshots"])
                 start = perf_counter()
                 run_command(command, directory, "simulation")
-                run_command([sys.executable, visualizer, "snapshots", "snapshots",
-                             "--out-dir", "figures"], directory, "snapshots")
-                run_command([sys.executable, visualizer, "sismos", "sismos.bin",
-                             "--output", "sismos.svg"], directory, "sismos")
+                run_command([sys.executable, analyzer, "--snapshots", "snapshots",
+                             "--dt", str(params["dt"]), "--sismos", "sismos.bin", "--fsync-outputs"],
+                            directory, "analysis")
                 elapsed = perf_counter() - start
-                nodes = (size * config["parameters"]["order"] + 1) ** 3
-                values = read_metrics(directory / "metrics.json", elapsed, nodes)
+                nodes = (size * params["order"] + 1) ** 3
+                values = read_metrics(directory / "metrics.json", elapsed, nodes, params)
+                render_steps = ()
+                if case in CASES and repeat == 1:
+                    steps = range(0, sample_count(params), interval)
+                    render_steps = save_examples(directory, output / "figures", steps, params["dt"])
                 records.append({"size": case, "elements": size, "nodes": nodes, "repeat": repeat, **values})
                 summary = save_results(records, output)
-                sim = json.loads((directory / "metrics.json").read_text(encoding="utf-8"))["simulation"]
-                steps = range(0, sim["sample_count"], sim["snapshot_interval"])
-                if case in CASES and repeat == 1:
-                    save_examples(directory, output / "figures", steps, sim["dt_seconds"])
-                finish_trial(directory, output, render_steps=steps)
+                finish_trial(directory, output, render_steps=render_steps)
         plot_summary(summary, output / "figures", plt)
+        write_extrapolation(config, output)
         finish_campaign(output, work, len(sizes) * config["repetitions"])
         print(f"Résultats, synthèse et figures : {output}")
     except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError) as error:

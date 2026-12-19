@@ -20,6 +20,10 @@ def estimate_all(folder):
     for mode in ("strong", "weak"):
         name = f"{mode}_scaling_config.json"
         config = load_config(folder / name, mode, check_executable=False)
+        if config.get("protocol") == "compute":
+            rows.append({"config": name, "snapshots_bytes": 0,
+                         "sismograms_bytes": 0, "peak_bytes": 0})
+            continue
         if mode == "strong":
             sizes = [config["size"]] * len(config["threads"])
         else:

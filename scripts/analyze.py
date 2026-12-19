@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import sys
 from time import perf_counter
@@ -20,7 +21,7 @@ def empty_statistics_metrics():
     return {
         "snapshots": {"read_seconds": None, "analysis_seconds": None},
         "sismograms": {"read_seconds": None, "analysis_seconds": None},
-        "output_file": {"write_seconds": None, "size_mb": None},
+        "output_file": {"write_seconds": None, "fsync_seconds": None, "size_mb": None},
     }
 
 
@@ -73,14 +74,20 @@ def analyze_snapshots(directory, dt):
     )
     if not paths:
         raise ValueError(f"No snapshot_<step>.bin files found in {directory}")
-    node_count = len(load_mesh(directory / "mesh.bin"))
+    coordinates = load_mesh(directory / "mesh.bin", check_finite=False)
     read_seconds = perf_counter() - start_read
-    analysis_seconds = 0.0
+    start_analysis = perf_counter()
+    if not np.all(np.isfinite(coordinates)):
+        raise ValueError(f"Nonfinite mesh coordinates: {directory / 'mesh.bin'}")
+    node_count = len(coordinates)
+    del coordinates
+    analysis_seconds = perf_counter() - start_analysis
     results = []
     extrema = None
     for path in paths:
         start_read = perf_counter()
-        pressures = load_snapshot(path, node_count)
+        # pressure_statistics checks finite values in the analysis phase.
+        pressures = load_snapshot(path, node_count, check_finite=False)
         read_seconds += perf_counter() - start_read
 
         start_analysis = perf_counter()
@@ -144,6 +151,7 @@ def main():
     parser.add_argument("--snapshots", type=Path, help="Directory of snapshot_<step>.bin files")
     parser.add_argument("--dt", type=float, help="Actual simulation time step in seconds (optional)")
     parser.add_argument("--sismos", type=Path, help="Binary sismogram file")
+    parser.add_argument("--fsync-outputs", action="store_true", help="Sync the statistics file to storage")
     args = parser.parse_args()
     if args.snapshots is None and args.sismos is None:
         parser.error("Provide --snapshots and/or --sismos")
@@ -164,10 +172,18 @@ def main():
 
         start_write = perf_counter()
         output = Path("statistics_ad-hoc.json")
-        output.write_text(json.dumps(statistics, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        fsync_seconds = None
+        with output.open("w", encoding="utf-8") as target:
+            target.write(json.dumps(statistics, indent=2, allow_nan=False) + "\n")
+            if args.fsync_outputs:
+                target.flush()
+                start_sync = perf_counter()
+                os.fsync(target.fileno())
+                fsync_seconds = perf_counter() - start_sync
+        write_seconds = perf_counter() - start_write - (fsync_seconds or 0.0)
         size_mb = output.stat().st_size / 1e6
         timings["output_file"] = {
-            "write_seconds": perf_counter() - start_write, "size_mb": size_mb,
+            "write_seconds": write_seconds, "fsync_seconds": fsync_seconds, "size_mb": size_mb,
         }
         metrics["ad_hoc"]["statistics"] = timings
         Path("metrics.json").write_text(

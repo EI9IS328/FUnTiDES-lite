@@ -12,6 +12,14 @@
 
 time_point<steady_clock> startInitTime;
 
+static void writeOptionalSeconds(std::ostream& output, std::optional<double> seconds)
+{
+  if (seconds)
+    output << *seconds;
+  else
+    output << "null";
+}
+
 static void saveMetrics(const SemProxyMetrics& metrics)
 {
   std::ofstream output("metrics.json");
@@ -31,21 +39,50 @@ static void saveMetrics(const SemProxyMetrics& metrics)
          << "    \"snapshot_count\": " << metrics.snapshot_count << ",\n"
          << "    \"receiver_count\": " << metrics.receiver_count << ",\n"
          << "    \"total_seconds\": " << metrics.total_seconds << ",\n"
-         << "    \"compute_seconds\": " << metrics.compute_seconds << ",\n"
-         << "    \"snapshot_write_seconds\": "
-         << metrics.snapshot_write_seconds << ",\n"
+         << "    \"phase_timers\": " << (metrics.phase_timers ? "true" : "false") << ",\n"
+         << "    \"initialization_seconds\": ";
+  const auto phase = [&metrics](double seconds) -> std::optional<double> {
+    if (metrics.phase_timers) return seconds;
+    return std::nullopt;
+  };
+  writeOptionalSeconds(output, phase(metrics.initialization_seconds));
+  output << ",\n    \"compute_seconds\": ";
+  writeOptionalSeconds(output, phase(metrics.compute_seconds));
+  output << ",\n    \"snapshot_write_seconds\": ";
+  writeOptionalSeconds(output, phase(metrics.snapshot_write_seconds));
+  output << ",\n"
          << "    \"sismogram_write_seconds\": "
          << metrics.sismogram_write_seconds << ",\n"
-         << "    \"mesh_write_seconds\": " << metrics.mesh_write_seconds << ",\n"
+         << "    \"mesh_write_seconds\": ";
+  writeOptionalSeconds(output, phase(metrics.mesh_write_seconds));
+  output << ",\n"
+         << "    \"fsync_outputs\": " << (metrics.fsync_outputs ? "true" : "false") << ",\n"
+         << "    \"snapshot_fsync_seconds\": ";
+  writeOptionalSeconds(output, metrics.snapshot_fsync_seconds);
+  output << ",\n    \"mesh_fsync_seconds\": ";
+  writeOptionalSeconds(output, metrics.mesh_fsync_seconds);
+  output << ",\n    \"sismogram_fsync_seconds\": ";
+  writeOptionalSeconds(output, metrics.sismogram_fsync_seconds);
+  output << ",\n"
          << "    \"mesh_mb\": " << metrics.mesh_mb << ",\n"
          << "    \"snapshot_mb\": " << metrics.snapshot_mb << ",\n"
          << "    \"sismogram_mb\": " << metrics.sismogram_mb << "\n"
-         << "  },\n"
-         << R"json(  "ad_hoc": {
+         << "  },\n";
+  if (!metrics.solver_step_seconds.empty())
+  {
+    output << "  \"solver_step_seconds\": [";
+    for (std::size_t step = 0; step < metrics.solver_step_seconds.size(); ++step)
+    {
+      if (step) output << ',';
+      output << metrics.solver_step_seconds[step];
+    }
+    output << "],\n";
+  }
+  output << R"json(  "ad_hoc": {
     "statistics": {
       "snapshots": {"read_seconds": null, "analysis_seconds": null},
       "sismograms": {"read_seconds": null, "analysis_seconds": null},
-      "output_file": {"write_seconds": null, "size_mb": null}
+      "output_file": {"write_seconds": null, "fsync_seconds": null, "size_mb": null}
     },
     "visualization": {
       "snapshots": {"read_seconds": null, "preparation_seconds": null, "render_seconds": null},
@@ -65,7 +102,9 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << "    \"sismograms\": {\"analysis_seconds\": "
            << metrics.sismogram_analysis_seconds << "},\n"
            << "    \"output_file\": {\"write_seconds\": "
-           << metrics.statistics_write_seconds << ", \"size_mb\": "
+           << metrics.statistics_write_seconds << ", \"fsync_seconds\": ";
+    writeOptionalSeconds(output, metrics.statistics_fsync_seconds);
+    output << ", \"size_mb\": "
            << metrics.statistics_mb << "}\n"
            << "  }";
   }
@@ -112,13 +151,29 @@ static void saveMetrics(const SemProxyMetrics& metrics)
            << ", \"host_buffer_bytes\": " << metrics.peak_host_buffer_bytes
            << ", \"mesh_bytes\": " << metrics.peak_mesh_bytes << '}';
   if (metrics.slice_count)
+  {
     output << ",\n  \"binary_slices\": {\"plane\": \"" << metrics.slice_plane
            << "\", \"position\": " << metrics.slice_position
            << ", \"node_count\": " << metrics.slice_node_count
            << ", \"slice_count\": " << metrics.slice_count
            << ", \"extraction_seconds\": " << metrics.slice_extraction_seconds
            << ", \"write_seconds\": " << metrics.slice_write_seconds
-           << ", \"size_mb\": " << metrics.slice_mb << "}";
+           << ", \"fsync_seconds\": ";
+    writeOptionalSeconds(output, metrics.slice_fsync_seconds);
+    output << ", \"size_mb\": " << metrics.slice_mb << "}";
+  }
+  if (metrics.ppm_count)
+  {
+    output << ",\n  \"ppm\": {\"frames\": " << metrics.ppm_count
+           << ", \"position\": " << metrics.ppm_position
+           << ", \"extraction_seconds\": " << metrics.ppm_extraction_seconds
+           << ", \"render_seconds\": " << metrics.ppm_render_seconds
+           << ", \"write_seconds\": " << metrics.ppm_write_seconds
+           << ", \"size_bytes\": " << metrics.ppm_bytes
+           << ", \"fsync_seconds\": ";
+    writeOptionalSeconds(output, metrics.ppm_fsync_seconds);
+    output << '}';
+  }
   if (metrics.quantize_bits != 0)
     output << ",\n  \"quantization\": {\"bits\": " << metrics.quantize_bits
            << ", \"rle\": " << (metrics.quantized_rle ? "true" : "false")
@@ -133,14 +188,18 @@ static void saveMetrics(const SemProxyMetrics& metrics)
   if (!output) throw std::runtime_error("Cannot write metrics.json");
 }
 
-void compute(SEMproxy &semsim)
+static double compute(SEMproxy &semsim, bool phaseTimers)
 {
   cout << "\n+================================= " << endl;
   cout << "| Running SEM Application ...      " << endl;
   cout << "+================================= \n" << endl;
 
-  // start timer
-  time_point<steady_clock> startRunTime = steady_clock::now();
+#if defined(USE_KOKKOS) && defined(ENABLE_CUDA)
+  Kokkos::fence("SEMproxy initialization");
+#endif
+  const auto startRunTime = phaseTimers ? steady_clock::now() : time_point<steady_clock>{};
+  const double initializationSeconds = phaseTimers
+      ? duration<double>(startRunTime - startInitTime).count() : 0;
   semsim.run();
 
   cout << "\n+================================= " << endl;
@@ -148,16 +207,14 @@ void compute(SEMproxy &semsim)
   cout << "+================================= \n" << endl;
 
   // print timing information
-  cout << "Elapsed Initial Time : "
-       << duration<double>(startRunTime - startInitTime).count()
-       << " seconds." << endl;
-  cout << "Elapsed Run Time : "
-       << duration<double>(steady_clock::now() - startRunTime).count()
-       << " seconds."
-       << endl;
-};
-
-void compute_loop(SEMproxy &semsim) { compute(semsim); }
+  if (phaseTimers)
+  {
+    cout << "Elapsed Initial Time : " << initializationSeconds << " seconds." << endl;
+    cout << "Elapsed Run Time : "
+         << duration<double>(steady_clock::now() - startRunTime).count() << " seconds." << endl;
+  }
+  return initializationSeconds;
+}
 
 int main(int argc, char *argv[])
 {
@@ -191,7 +248,10 @@ int main(int argc, char *argv[])
     if (result.count("help"))
     {
       std::cout << options.help() << std::endl;
-      exit(0);
+#ifdef USE_KOKKOS
+      Kokkos::finalize();
+#endif
+      return 0;
     }
 
     try
@@ -202,8 +262,9 @@ int main(int argc, char *argv[])
       cout << "+==================================+\n" << endl;
 
       SEMproxy semsim(opt);
-      compute_loop(semsim);
+      const double initializationSeconds = compute(semsim, !opt.no_phase_timers);
       metrics = semsim.getMetrics();
+      metrics.initialization_seconds = initializationSeconds;
     }
     catch (const std::exception &e)
     {
