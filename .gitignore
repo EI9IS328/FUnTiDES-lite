@@ -277,3 +277,16 @@ receiver.dat
 
 *.err
 benchmark_comparison.png
+
+# LaTeX build files (report/)
+report/*.aux
+report/*.log
+report/*.out
+report/*.toc
+report/*.fls
+report/*.fdb_latexmk
+report/*.synctex.gz
+report/main.pdf
+
+# macOS
+.DS_Store
