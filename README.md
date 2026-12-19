@@ -206,6 +206,31 @@ Le script `run_tp2.sh` reste disponible pour enchaîner ses quatre études
 historiques. Lancé directement, il exécute les deux scalings OpenMP, puis les
 comparaisons ad-hoc / in-situ et des extrema avec CUDA.
 
+### Reproduire les tableaux du rapport
+
+Le script `scripts/benchmarks/report_tables.py` génère les tableaux Markdown
+à partir des CSV et JSON des 14 campagnes dans `benchmarks/results/`.
+Il utilise les fichiers de mesures enregistrés et les fonctions existantes
+du modèle de scalabilité. Les gains sont recalculés par paire d'essais avant
+agrégation. Les intervalles `[min, max]` décrivent la dispersion des répétitions
+pour les temps et celle des snapshots pour la qualité de reconstruction.
+Chaque tableau indique les fichiers sources. Aucune simulation ni compilation
+n'est nécessaire.
+
+Depuis la racine du projet, afficher ou sauvegarder les tableaux.
+
+```sh
+python3 scripts/benchmarks/report_tables.py
+python3 scripts/benchmarks/report_tables.py > tableaux.md
+```
+
+Un autre répertoire contenant les résultats des 14 campagnes peut être fourni
+comme argument.
+
+```sh
+python3 scripts/benchmarks/report_tables.py benchmarks/results
+```
+
 ## Format binaire des snapshots : maillage partagé
 
 Le maillage est fixe pendant une simulation. Les sorties utilisent deux fichiers
