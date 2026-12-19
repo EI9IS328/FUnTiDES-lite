@@ -819,3 +819,14 @@ Les snapshots bruts de l'exemple servent à comparer la carte avec le résultat
 sous-échantillonné. Pour produire uniquement la carte, utiliser
 `--peak-pressure` sans `--is-snapshots`. Les résultats du rapport se trouvent
 dans `benchmarks/results/tp3_peak_pressure/`.
+
+## Rapport
+
+Le rapport (LaTeX) est dans `report/main.tex` et sa version PDF exportée d'Overleaf dans `rapport.pdf`.
+Les figures sont lues dans `benchmarks/figure/` : il faut donc compiler depuis la racine du dépôt :
+
+```bash
+./scripts/report/build_report.sh
+```
+
+Le PDF est produit dans `report/main.pdf` (ignoré par git).
