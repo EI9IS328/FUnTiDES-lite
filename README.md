@@ -38,27 +38,86 @@ The current SEM proxy supports the following data container:
 
 ## Quick Start: Build and Run
 
-### Step 1: Compile and Install
+### Step 1: Prepare the dependencies
 
 ```sh
-mkdir build
-cd build
-cmake ..
-make install
+git submodule update --init --recursive
+python3 -m venv .venv
+source .venv/bin/activate
+python3 -m pip install numpy matplotlib
 ```
 
-By default, this builds the applications in sequential mode using `std::vector`.
-Both SEM and FD applications are compiled.
+All commands below are run from the repository root. The benchmark scripts
+require CMake 3.24 or newer (`--fresh`), Make, Git, a C++ compiler and standard
+Linux utilities (`taskset`, `flock`, `findmnt`). CUDA experiments require an
+NVIDIA GPU, `nvcc` and `nvidia-smi`.
 
-### Step 2: Run Examples
+The reported experiments used Kokkos 4.7.2 (commit `6739bc623`), GCC 14.2
+and Release builds on CREMI. Check the submodule version with:
 
 ```sh
-# Run SEM simulation with 100 x 100 x 100 elements
-./src/main/semproxy -ex 100
-
-# Run FD simulation
-./src/main/fdproxy
+git -C external/kokkos describe --tags
 ```
+
+For reproducibility, the expected tag is `4.7.02`. If the checked-out
+project references another version, select the recorded revision before
+compiling:
+
+```sh
+git -C external/kokkos checkout 6739bc623081648af9e752b616d9671527922cbf
+```
+
+### Step 2: Build SEM
+
+For Kokkos/OpenMP:
+
+```sh
+cmake --fresh -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF -DENABLE_CUDA=OFF -DCOMPILE_SEM=ON
+cmake --build build --target semproxy render_slice_ppm --parallel 4
+```
+
+For Kokkos/CUDA, on a machine with CUDA installed:
+
+```sh
+# CREMI: select CUDA 13.0 when installed
+if [ -x /usr/local/cuda-13.0/bin/nvcc ]; then
+  export CUDA_HOME=/usr/local/cuda-13.0
+  export PATH="$CUDA_HOME/bin:$PATH"
+  export LD_LIBRARY_PATH="$CUDA_HOME/lib64:${LD_LIBRARY_PATH:-}"
+fi
+cmake --fresh -S . -B build -DCMAKE_BUILD_TYPE=Release \
+  -DUSE_KOKKOS=ON -DUSE_VECTOR=OFF -DENABLE_CUDA=ON -DCOMPILE_SEM=ON
+cmake --build build --target semproxy render_slice_ppm --parallel 4
+```
+
+The sequential Vector backend can be built with
+`-DUSE_KOKKOS=OFF -DUSE_VECTOR=ON -DENABLE_CUDA=OFF` in the same CMake command.
+The benchmark suite selects and compiles its own backends automatically.
+
+### Step 3: Run examples
+
+```sh
+./build/bin/semproxy --help
+
+# Ad hoc: save pressure fields and the four receiver signals.
+./build/bin/semproxy --ex 20 --ey 20 --ez 20 --order 2 \
+  --mode ad-hoc --outputs both --is-snapshots \
+  --dt 0.001 --timemax 1.5 --snap-time-interval 20 \
+  --snap-folder snapshots --recepteur receivers.txt
+python3 scripts/analyze.py --snapshots snapshots --sismos sismos.bin --dt 0.001
+python3 scripts/visualisation/visualize.py snapshots snapshots --out-dir figures
+python3 scripts/visualisation/visualize.py sismos sismos.bin --output figures/sismos.pdf
+
+# In situ: calculate the same statistics during the simulation.
+./build/bin/semproxy --ex 20 --ey 20 --ez 20 --order 2 \
+  --mode in-situ --outputs both --dt 0.001 --timemax 1.5 \
+  --snap-time-interval 20 --recepteur receivers.txt
+```
+
+The ad hoc run produces `statistics_ad-hoc.json` after Python analysis.
+The in situ run produces `statistics_in-situ.json` directly. Both write
+`metrics.json`. Use separate run directories when keeping multiple results.
 
 ---
 
@@ -72,7 +131,7 @@ The following options can be used to configure your build:
 | `COMPILE_SEM`          | Enable compilation of the SEM proxy (default: ON)                           |
 | `ENABLE_CUDA`          | Enable CUDA backend (used by Kokkos)                                        |
 | `ENABLE_PYWRAP`        | Enable Python bindings via pybind11 (experimental)                          |
-| `USE_KOKKOS`           | Enable Kokkos support (serial by default, CUDA/OpenMP with flags)           |
+| `USE_KOKKOS`           | Enable Kokkos support (OpenMP on CPU, CUDA with `ENABLE_CUDA`)           |
 | `USE_VECTOR`           | Use `std::vector` for data arrays (enabled by default unless Kokkos is used)|
 
 ---
@@ -101,8 +160,8 @@ Depuis la racine du projet, activer l'environnement Python contenant NumPy et
 Matplotlib. La compilation utilise CMake avec `--fresh`, Make, un compilateur
 C++ et le sous-module Kokkos. Pour les campagnes CUDA, prévoir un GPU NVIDIA,
 `nvidia-smi` et le toolkit CUDA. Au CREMI, le lanceur sélectionne le toolkit
-`/usr/local/cuda-13.0` s'il est installé, avec les mêmes options de compilation
-Release que `build.sh`.
+`/usr/local/cuda-13.0` s'il est installé. Les options de compilation Release
+sont définies par `build_backend()` dans `scripts/benchmarks/run_tp2.sh`.
 
 Les paramètres partagés sont dans `scripts/benchmarks/config.json`. Les tailles
 de référence sont S = 20, M = 60 et L = 120 éléments par direction. Vérifier la
@@ -110,6 +169,12 @@ VRAM, le système de fichiers de travail et les tailles sur la machine du
 rapport, avec un build CUDA Release à jour. Le pilote VRAM enregistre le pic
 observé pour le processus à chaque taille. Un essai trop court ou une mesure
 indisponible peut donner une case vide.
+
+La configuration du rapport utilise un ordre spectral 2, un domaine de
+2000 × 2000 × 2000 m, `dt = 0.001` s, `timemax = 1.5` s, une sortie tous les
+20 pas et cinq répétitions. Les récepteurs sont définis dans `receivers.txt`.
+Le stockage de travail est `/net/travail` avec un budget de 70 Go. Sur une
+autre machine, adapter `storage.directory` et `storage.budget_gb`.
 
 ```sh
 python3 scripts/benchmarks/benchmark_protocol.py scripts/benchmarks/config.json --study vram
@@ -152,7 +217,7 @@ sans chronomètres, cinq paires de comparaison des pas suivant une sortie pour
 l'étude UVM et un essai VRAM par taille de référence. Les résultats sont dans
 les CSV de `tp2_protocol`, dont `summary.csv`, `uvm_steps.csv` et `vram.csv`.
 Les mesures de VRAM sont des pics observés par échantillonnage et peuvent être
-indisponibles pour une simulation courte. Cette campagne ne produit pas de SVG.
+indisponibles pour une simulation courte. Cette campagne ne produit pas de figure.
 
 Après interruption, relancer la dernière série depuis la même machine et avec
 les mêmes paramètres :
@@ -161,7 +226,7 @@ les mêmes paramètres :
 bash scripts/benchmarks/run_all.sh --resume
 ```
 
-Le lanceur vérifie les fichiers de résultats, le nombre d'essais et les SVG
+Le lanceur vérifie les fichiers de résultats, le nombre d'essais et les PDF
 attendus avant de sauter une campagne terminée. Il peut vérifier et réutiliser le
 build du premier backend restant. Le strong et le weak scaling reprennent aux
 paires d'essais manquantes si la configuration, la machine et le binaire sont
@@ -194,17 +259,28 @@ aux récepteurs), l'initialisation, le calcul des statistiques et l'écriture du
 JSON des résultats. Le temps global couvre la simulation et l'analyse ad-hoc.
 Le calcul des statistiques cumule les analyses des snapshots et des
 sismogrammes pour chaque essai avant le calcul de la médiane des répétitions.
-`workflow_times.svg` détaille aussi les coûts d'écriture, de lecture et d'analyse
-pour chaque type de sortie. `io_share.svg` représente la part des E/S binaires
-dans le temps du workflow. `write_persistence.svg` compare le temps d'écriture
+`workflow_times.pdf` détaille aussi les coûts d'écriture, de lecture et d'analyse
+pour chaque type de sortie. `io_share.pdf` représente la part des E/S binaires
+dans le temps du workflow. `write_persistence.pdf` compare le temps d'écriture
 au temps d'écriture suivi de `fsync`, qui demande la persistance du fichier
-sur le stockage. `volume_model.svg` représente les volumes binaires mesurés
+sur le stockage. `volume_model.pdf` représente les volumes binaires mesurés
 et vérifiés, maillage compris pour les snapshots. Les volumes théoriques
 restent disponibles dans les CSV, avec l'extrapolation à 19 milliards de nœuds.
 
 Le script `run_tp2.sh` reste disponible pour enchaîner ses quatre études
 historiques. Lancé directement, il exécute les deux scalings OpenMP, puis les
 comparaisons ad-hoc / in-situ et des extrema avec CUDA.
+
+Pour lancer uniquement la référence TP1, avec un build CUDA Release :
+
+```sh
+python3 scripts/benchmarks/benchmark.py scripts/benchmarks/config.json
+```
+
+Lorsqu'un pilote est exécuté seul, il crée son propre dossier de campagne
+dans `benchmarks/results/`, avec les figures dans son sous-dossier `figures/`.
+Le lanceur `run_all.sh` utilise les noms du tableau et publie les figures
+dans `benchmarks/figure/`.
 
 ### Reproduire les tableaux du rapport
 
@@ -230,6 +306,22 @@ comme argument.
 ```sh
 python3 scripts/benchmarks/report_tables.py benchmarks/results
 ```
+
+### Compiler le rapport
+
+Le rapport utilise les figures PDF versionnées dans `benchmarks/figure/`.
+Avec les sources LaTeX dans `report/main.tex`, utiliser `latexmk` et une
+distribution LaTeX comprenant Babel français (`french.ldf`) ainsi que les
+packages indiqués dans le préambule du rapport.
+
+Depuis la racine du dépôt, sur la branche contenant les figures PDF et les sources :
+
+```sh
+latexmk -pdf -outdir=report report/main.tex
+cp report/main.pdf rapport.pdf
+```
+
+Le PDF à remettre est `rapport.pdf`, à la racine du dépôt.
 
 ## Format binaire des snapshots : maillage partagé
 
@@ -269,12 +361,12 @@ python3 scripts/visualisation/visualize.py snapshots snapshots --out-dir figures
 ```
 
 `--dt` doit correspondre au pas réellement utilisé par la simulation. L'indice
-du pas est conservé dans le nom du fichier. Pour vérifier les lecteurs sans
-lancer de simulation :
+du pas est conservé dans le nom du fichier.
 
-```sh
-python3 -B -m unittest discover -s tests -p test_snapshot_io.py -v
-```
+Les sismogrammes `sismos.bin` contiennent deux entiers int32 (nombre de
+récepteurs et nombre d'échantillons), puis une ligne float32 par pas de temps,
+avec l'instant suivi d'une pression par récepteur. Les positions des
+récepteurs sont lues dans `receivers.txt` (un triplet x, y, z par ligne).
 
 ## Figure de propagation à trois instants
 
@@ -344,6 +436,25 @@ Le script ne modifie ni la simulation ni `metrics.json`. Pour vérifier le calcu
 python3 -B -m unittest discover -s tests -p test_pressure_histogram.py -v
 ```
 
+### Histogrammes in situ
+
+L'option `--histogram-edges` accepte un fichier texte contenant les bornes
+strictement croissantes des classes, une par ligne. Elle s'utilise avec
+`--mode in-situ` et `--outputs snapshots` ou `both`. Les effectifs sont calculés
+sur CPU à chaque instant d'analyse, avec deux compteurs pour les valeurs hors
+bornes. Ils sont écrits avec les autres statistiques dans le JSON.
+
+La campagne construit les classes de Rice à partir d'une référence ad hoc par
+taille, puis compare cinq paires de simulations avec et sans histogramme. Elle
+mesure le surcoût, le volume JSON et la distance en variation totale entre
+les distributions ad hoc et in situ.
+
+```sh
+python3 scripts/benchmarks/benchmark_histogram.py scripts/benchmarks/config.json
+```
+
+Les mesures du rapport se trouvent dans `benchmarks/results/tp2_histogram/`.
+
 ## TP2: separate snapshot and sismogram comparisons
 
 Rebuild `semproxy` after these C++ changes. The new simulation option is
@@ -399,21 +510,21 @@ files. `<backend>` is the actual backend, such as `cuda`, `openmp` or `vector`:
 - `sampling_validation.csv`: comparison of actual ad-hoc statistics with the
   full and subsampled in-situ reference at the timing cadence.
 
-After all measurements, the script puts SVGs in the campaign's `figures/`
+After all measurements, the script puts PDFs in the campaign's `figures/`
 subdirectory. CSVs remain at the campaign root:
 
-- `costs_snapshots.svg`, `costs_sismograms.svg`: log time axis, separate raw
+- `costs_snapshots.pdf`, `costs_sismograms.pdf`: log time axis, separate raw
   write with fsync, raw read, statistics calculation and statistics JSON write
   with fsync curves. Zero raw in-situ I/O is omitted from the log axis.
-- `total_snapshots.svg`, `total_sismograms.svg`: actual complete workflow times
+- `total_snapshots.pdf`, `total_sismograms.pdf`: actual complete workflow times
   from the independent campaigns, including physics and all result writes.
-- `workflow_gain.svg`: median and min–max of paired time gains,
+- `workflow_gain.pdf`: median and min–max of paired time gains,
   `100 * (T_ad-hoc - T_in-situ) / T_ad-hoc`.
-- `writes.svg`: grouped bars, rows for snapshots/signals, columns for total
+- `writes.pdf`: grouped bars, rows for snapshots/signals, columns for total
   persistence time and volume (raw + statistics).
-- `peak_evolution_n*.svg`: in-situ maximum absolute pressure at every step versus
+- `peak_evolution_n*.pdf`: in-situ maximum absolute pressure at every step versus
   actual ad-hoc sample points.
-- `temporal_precision.svg`: impact of snapshot cadence on peak loss and
+- `temporal_precision.pdf`: impact of snapshot cadence on peak loss and
   absolute error of the temporal mean of spatially averaged pressure.
 
 Performance figures display medians and min–max dispersion. Raw individual results remain in CSV.
@@ -425,8 +536,9 @@ are excluded from data volume totals.
 
 ## Comparaison des extrema CPU hôte / GPU
 
-Le code est fourni ; la compilation et la validation CUDA restent à effectuer
-sur la machine GPU. Les vérifications locales ne constituent pas une mesure GPU.
+Les mesures du rapport ont été effectuées sur `kynes` (CREMI), avec le backend
+CUDA et un GPU NVIDIA RTX 4000 Ada Generation. La campagne de référence est
+archivée dans `benchmarks/results/tp2_cpu_gpu/`.
 
 ```sh
 python3 scripts/benchmarks/compare.py scripts/benchmarks/config.json --compare-cpu-gpu --cases S M L
@@ -490,8 +602,8 @@ Les réglages OpenMP figurent dans
 le pilote peut relever le CPU de la commande `taskset` si OpenMP ne l'affiche pas.
 
 `benchmarks/results/strong-scaling/` contient `runs.csv`, `summary.csv`
-et les figures `figures/strong_scaling_snapshots.svg` et
-`figures/strong_scaling_sismograms.svg`. Chacune montre le temps de calcul du
+et les figures `figures/strong_scaling_snapshots.pdf` et
+`figures/strong_scaling_sismograms.pdf`. Chacune montre le temps de calcul du
 solveur, le temps du workflow complet et son accélération `S(p) = T₁/Tₚ`.
 `T₁` et `Tₚ` sont les médianes des temps pour un et `p` threads, pour chaque
 mode et chaque type de sortie. La droite idéale vaut `p`. L'efficacité forte
@@ -523,8 +635,8 @@ python3 scripts/benchmarks/weak_scaling.py scripts/benchmarks/weak_scaling_confi
 Les règles du strong scaling s'appliquent au placement OpenMP, aux 200 pas,
 aux modes, aux types de sortie et aux cinq répétitions, soit 120 simulations.
 Les résultats se trouvent dans `benchmarks/results/weak-scaling/`.
-Les figures `figures/weak_scaling_snapshots.svg` et
-`figures/weak_scaling_sismograms.svg` montrent les temps du solveur et du
+Les figures `figures/weak_scaling_snapshots.pdf` et
+`figures/weak_scaling_sismograms.pdf` montrent les temps du solveur et du
 workflow complet, puis l'efficacité faible du workflow `100 × T₁/Tₚ`.
 L'efficacité idéale vaut 100 %. La dispersion est normalisée par la même
 référence médiane à un thread pour chaque type de sortie et chaque mode.
@@ -536,6 +648,41 @@ la campagne correspondante. `--resume` reprend à la première paire incomplète
 Les CSV complets des anciennes campagnes permettent de régénérer leurs
 figures de workflow. Pour lancer le nouveau protocole après une ancienne
 série, démarrer une nouvelle série avec `run_all.sh` sans `--resume`.
+
+## TP2 : raffinement spatial et condition CFL
+
+Cette étude utilise les mesures TP1 comme référence et compare deux cadences
+de sauvegarde lorsque le pas de temps diminue avec la taille du maillage :
+tous les 20 pas ou toutes les 20 ms de temps physique. Les mesures et le modèle
+de volume servent à extrapoler les coûts à 19 milliards de nœuds.
+
+```sh
+python3 scripts/benchmarks/scalability_model.py benchmarks/results/tp1
+```
+
+Utiliser un build CUDA Release et les mesures TP1 de la même machine. Les
+résultats du rapport sont dans `benchmarks/results/tp2_scalability/`, dont
+`extrapolation.csv` et les ajustements des lois de croissance.
+
+## TP2 : coupes binaires de pression
+
+L'option `--slice-bin` extrait un plan de nœuds existants et conserve les
+pressions float32. `--slice-plane` sélectionne `xy`, `xz` ou `yz`, et
+`--slice-position` indique la position physique du plan. Par défaut, le plan
+est choisi près du milieu du domaine. Le solveur calcule toujours le champ 3D.
+
+```sh
+./build/bin/semproxy --ex 20 --ey 20 --ez 20 --order 2 \
+  --mode ad-hoc --outputs snapshots --slice-bin --slice-plane xy \
+  --slice-position 1000 --snap-time-interval 20 --snap-folder slices
+python3 scripts/visualisation/visualize.py slices slices --out-dir figures
+python3 scripts/benchmarks/compare_slices.py scripts/benchmarks/config.json
+```
+
+Le dossier de sortie contient `slice_mesh.bin` et `slice_<pas>.bin`.
+La campagne compare l'extraction, les volumes, les écritures avec `fsync`,
+les lectures et le rendu de trois instants communs. Les mesures du rapport
+sont dans `benchmarks/results/tp2_slices/`.
 
 ## TP3 : visualisation des coupes (PPM et vidéo)
 
@@ -556,6 +703,11 @@ Les images des coupes sont écrites en PPM binaire (P6) par défaut. L'option
 `--ppm-format p3` produit le format texte (P3, environ 4 fois plus gros, mêmes pixels).
 `scripts/benchmarks/compare_ppm_formats.py` mesure le coût des deux formats.
 
+```sh
+python3 scripts/benchmarks/compare_ppm_formats.py
+python3 scripts/benchmarks/compare_ppm_workflows.py scripts/benchmarks/config.json
+```
+
 Le benchmark `scripts/benchmarks/compare_ppm_workflows.py` compare les images
 P6 générées au cours de la simulation avec celles obtenues à partir de coupes
 binaires relues après la simulation. Les deux chemins utilisent le même rendu
@@ -563,26 +715,59 @@ C++, le même plan XY, les mêmes instants et des images de 512 × 512 pixels.
 Le lanceur compile aussi `render_slice_ppm`. Cinq paires par taille S, M et L
 mesurent le temps du workflow complet et le volume écrit, avec `fsync`.
 Les écarts de pixels sont enregistrés dans `pairs.csv` avant le nettoyage.
-Les figures sont `ppm_workflow_times.svg` et `ppm_workflow_volumes.svg`.
+Les figures sont `ppm_workflow_times.pdf` et `ppm_workflow_volumes.pdf`.
 
-## TP3 : compression sans perte RLE
+## TP3 : compression sans perte et avec perte
 
 Options (snapshots, même cadence `--snap-time-interval` que les autres sorties) :
 
 | Commande | Effet |
 |---|---|
 | `--rle` | RLE sur les float32 bruts → `rle/snapshot_<pas>.rle`, `rle/rle_snapshots.csv` ; sismogrammes en ad-hoc → `rle/sismos.rle` |
+| `--sismos-rle-only` | Écrit uniquement le format RLE des sismogrammes à la place de `sismos.bin` |
+| `--quantize-bits 8\|16` | Quantification seule → `snaps/snapshot_<pas>.qbin` |
 | `--quantize-bits 8\|16 --rle` | quantification puis RLE → `snaps/snapshot_<pas>.qbin` |
 | `--quantize-bits 8\|16 --rle --rle-adaptive` | pour chaque snapshot, RLE seulement s'il est plus petit que les codes bruts (drapeau `encoding` de l'en-tête `.qbin`) |
 
 Avec `--quantize-bits`, `snaps/quantized_snapshots.csv` donne pour chaque snapshot
 l'encodage retenu, la taille du fichier, le taux (float32 / fichier) et les temps.
 
-Étude hors ligne (taux par snapshot, ordres de parcours, différences, sismogrammes),
-à lancer dans le dossier d'une exécution ad-hoc avec `--is-snapshots` :
+### Compression et qualité des données
+
+La quantification utilise les extrema de chaque champ et des entiers non
+signés sur 8 ou 16 bits. L'en-tête `.qbin` contient le nombre de bits,
+l'encodage et les deux bornes float32. Le lecteur `scripts/snapshot_io.py`
+reconstruit les pressions à partir des codes, avec ou sans RLE.
 
 ```sh
-python3 scripts/benchmarks/rle_explore.py snaps --sismos sismos.bin
+./build/bin/semproxy --ex 20 --ey 20 --ez 20 --order 2 \
+  --outputs snapshots --quantize-bits 16 --rle --rle-adaptive \
+  --snap-time-interval 20 --snap-folder snaps
+python3 scripts/benchmarks/benchmark_compression.py scripts/benchmarks/config.json
+python3 scripts/benchmarks/benchmark_quantization.py scripts/benchmarks/config.json
+```
+
+La première campagne mesure volumes, temps de compression, économies
+d'écriture et surcoûts par rapport à une exécution sans sortie. La seconde
+compare champs originaux et reconstruits issus de la même simulation, avec
+RMSE et erreur maximale normalisées par max |p|, écarts des cinq statistiques
+et variation totale des histogrammes. Les résultats du rapport se trouvent
+dans `benchmarks/results/tp3_compression/` et `benchmarks/results/tp3_quantization/`.
+
+Le lecteur `snapshot_io.py` accepte les snapshots quantifiés `.qbin`, y compris
+les codes RLE. Les scripts usuels de statistiques et de visualisation recherchent
+les champs bruts `.bin`. La campagne de quantification utilise le lecteur
+directement pour évaluer la reconstruction. Les formats RLE autonomes float32
+et sismogrammes disposent de mesures de compression, mais leur lecture n'est
+pas intégrée aux scripts d'analyse usuels.
+
+### Études RLE historiques
+
+Étude hors ligne (taux par snapshot, ordres de parcours, différences, sismogrammes),
+à lancer depuis la racine après l'exemple ad hoc avec `--is-snapshots` :
+
+```sh
+python3 scripts/benchmarks/rle_explore.py snapshots --sismos sismos.bin
 ```
 
 Campagne de coût sur S, M et L (temps avec/sans compression, volumes) :
@@ -613,3 +798,24 @@ python3 scripts/benchmarks/plot_tp3_rle.py /tmp/tp3rle/summary.csv --out figures
 bruts). La compression ajoute entre 0,3 % et 2,7 % du temps de calcul. Les
 écritures vers `/tmp` sont quasi instantanées : le gain de temps d'écriture sur
 un vrai disque n'est pas mesuré ici.
+
+## TP3 : carte du maximum temporel de pression
+
+`--peak-pressure` calcule le maximum de la valeur absolue de la pression pour
+chaque nœud à tous les pas de temps, indépendamment de la cadence des snapshots.
+Le champ final `peak_pressure.bin` est écrit avec `mesh.bin`. La campagne
+mesure le coût de la carte, le volume et l'erreur de reconstruction à partir
+de snapshots espacés de la même simulation.
+
+```sh
+./build/bin/semproxy --ex 20 --ey 20 --ez 20 --order 2 \
+  --outputs snapshots --peak-pressure --is-snapshots \
+  --snap-time-interval 20 --snap-folder peak
+python3 scripts/visualisation/visualize.py peak peak --interval 20 --out-dir figures
+python3 scripts/benchmarks/benchmark_peak.py scripts/benchmarks/compare_config.json
+```
+
+Les snapshots bruts de l'exemple servent à comparer la carte avec le résultat
+sous-échantillonné. Pour produire uniquement la carte, utiliser
+`--peak-pressure` sans `--is-snapshots`. Les résultats du rapport se trouvent
+dans `benchmarks/results/tp3_peak_pressure/`.
