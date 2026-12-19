@@ -1,0 +1,2337 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+
+\usepackage[
+a4paper,
+top=2cm,
+bottom=2cm,
+left=2.2cm,
+right=2.2cm
+]{geometry}
+\usepackage{setspace}
+\usepackage{fancyhdr}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{siunitx}
+
+\sisetup{
+locale = FR,
+per-mode = symbol,
+group-separator = {\,},
+group-minimum-digits = 4
+}
+
+\usepackage{graphicx}
+% Les \includesvg{...svg} utilisent automatiquement la version .pdf de la figure
+\makeatletter
+\def\svgtopdf@#1#2.svg#3\@nil{\includegraphics[#1]{#2.pdf}}
+\newcommand{\includesvg}[2][]{\svgtopdf@{#1}#2.svg\@nil}
+\makeatother
+\usepackage{float}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{placeins}
+
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{multirow}
+
+\usepackage{xcolor}
+\usepackage{listings}
+
+\lstset{
+basicstyle=\ttfamily\small,
+keywordstyle=\color{blue},
+commentstyle=\color{gray},
+stringstyle=\color{teal},
+breaklines=true,
+frame=single,
+numbers=left,
+numberstyle=\tiny,
+showstringspaces=false
+}
+
+\usepackage{csquotes}
+\usepackage{url}
+
+\usepackage[hidelinks]{hyperref}
+\usepackage[nameinlink,noabbrev,french]{cleveref}
+\newcommand{\fig}[1]{#1.pdf}
+\newcommand{\code}[1]{\texttt{#1}}
+\graphicspath{{benchmarks/figure/}}
+
+\title{
+    \textbf{Analyse des performances du traitement
+    in situ pour les simulations numériques HPC}
+}
+
+\author{
+    Younes Bamouss \quad Arnaud Chane-Kive \quad Lélio Quetin
+    \\[0.6cm]
+    \textbf{Bordeaux INP -- ENSEIRB-MATMECA}
+    \\[0.15cm]
+    \normalsize 3\textsuperscript{e} année -- Filière Informatique
+    \\
+    \normalsize Option CISD
+}
+
+\date{Décembre 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+
+\section{Introduction}
+
+Les simulations numériques à haute performance (HPC) produisent
+de grandes quantités de données. Leur sauvegarde et leur analyse
+peuvent représenter une part importante du temps d'exécution.
+Par exemple, une simulation de 19 milliards de nœuds produit un
+champ de 76~Go en simple précision, hors maillage.
+
+Ce projet repose sur \texttt{FUnTiDES-lite}, un simulateur de
+propagation d'ondes acoustiques en trois dimensions. Il utilise
+la méthode des éléments spectraux (SEM) et la bibliothèque
+Kokkos pour le calcul parallèle sur CPU et GPU. Nous étudions
+les champs de pression sauvegardés à différents instants
+(snapshots) et les signaux enregistrés aux récepteurs
+(sismogrammes).
+
+Nous comparons deux approches. Le traitement \emph{ad hoc}
+sauvegarde les données avant de les analyser. Le traitement
+\emph{in situ} réalise les analyses pendant la simulation.
+L'objectif est de déterminer dans quels cas cette seconde
+approche permet de gagner du temps et de réduire le volume
+des sorties, tout en maîtrisant la perte d'information.
+
+Nous commençons par mesurer les coûts du workflow ad hoc,
+puis nous comparons les deux approches en termes de temps,
+de volume et de précision. Nous étudions ensuite le placement
+des calculs sur CPU et GPU, la scalabilité, les coupes, la
+visualisation et la compression. Ces résultats permettent
+de proposer une stratégie de traitement pour des simulations
+de grande taille.
+
+\section{Protocole expérimental}
+
+\subsection{Environnement et configurations de référence}
+
+Les mesures ont été réalisées sur la machine \texttt{kynes}
+du CREMI avec la même version du solveur. Le
+tableau~\ref{tab:environnement} présente l'environnement
+matériel et logiciel utilisé.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{ll}
+        \toprule
+        Paramètre & Configuration \\
+        \midrule
+        CPU & Intel Core Ultra 9 285 \\
+        GPU & NVIDIA RTX 4000 Ada Generation (20\,475 Mio) \\
+        Pilote NVIDIA (mesures) & 615.71.10 \\
+        CUDA UMD (CREMI, valeur fournie) & 13.4 \\
+        Toolkit CUDA ciblé & 13.0 \\
+        RAM & 62,25 Gio \\
+        Stockage & NFS, \texttt{/net/travail} \\
+        Compilateur & GCC 14.2.0 \\
+        Compilation & Release, \texttt{-O3 -DNDEBUG} \\
+        & \texttt{-march=native -mtune=native} \\
+        Python et NumPy & 3.13.5 et 2.2.4 \\
+        Version mesurée & \texttt{9e33245} \\
+        Référence Kokkos associée & 4.7.2 (\texttt{6739bc623}) \\
+        \bottomrule
+    \end{tabular}
+    \caption{Environnement matériel et logiciel.}
+    \label{tab:environnement}
+\end{table}
+
+Les simulations utilisent principalement le backend CUDA de Kokkos,
+avec un GPU et un thread hôte. Les expériences de scalabilité forte
+et faible utilisent OpenMP sur un à six cœurs physiques.
+Les données sont écrites sur le même montage NFS. Les débits
+observés dépendent donc également du cache, du réseau et du stockage.
+
+Nous considérons un domaine cubique de côté 2000~m, un modèle
+cartésien et un ordre spectral $P=2$. Pour $N$ éléments par
+direction, le nombre d'éléments est $N^3$ et le nombre de nœuds
+est $N_g=(PN+1)^3$.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{ll}
+        \toprule
+        Paramètre physique & Valeur \\
+        \midrule
+        Vitesse acoustique & 1500~m/s \\
+        Densité dans le modèle & 1 (unité du modèle) \\
+        Source & Ondelette de Ricker, ordre 2 \\
+        Fréquence $f_0$ & 5~Hz \\
+        Temps caractéristique $1/f_0$ & 0,2~s \\
+        Position de la source $(x,y,z)$ & $(1010;1010;1010)$~m \\
+        Récepteur 0 & $(1;1;1)$~m \\
+        Récepteur 1 & $(1210;310;10)$~m \\
+        Récepteur 2 & $(13;101;450)$~m \\
+        Récepteur 3 & $(789;1450;134)$~m \\
+        \bottomrule
+    \end{tabular}
+    \caption{Paramètres du modèle et positions des récepteurs
+    de la configuration de référence. Coordonnées des récepteurs
+    issues du fichier de configuration archivé avec les mesures.}
+    \label{tab:modele_physique}
+\end{table}
+
+L'ondelette est centrée sur $t_0=1/f_0=0,2$~s,
+instant auquel le terme source atteint son extremum négatif.
+Dans l'implémentation, ce terme est annulé à partir de
+$2,9t_0=0,58$~s. Les trois instants retenus pour la
+figure~\ref{fig:propagation} permettent ainsi d'observer
+le champ de pression pendant la fin de l'excitation,
+puis après son arrêt. Le plan $z=1000$~m est proche de
+la source, située à $z=1010$~m. Le maximum de pression
+résulte de la réponse du milieu et de la discrétisation
+spatio-temporelle de l'équation acoustique. Son instant peut
+donc différer de celui de l'extremum du terme source.
+
+La durée physique demandée est de 1,5~s, avec
+$\Delta t=10^{-3}$~s et une cadence de sortie de $k=20$ pas.
+Le nombre effectif de pas est 1499 dans le solveur, du fait
+de la représentation flottante du quotient suivi d'une conversion
+entière. Les sorties de référence comportent 75 snapshots et,
+lorsque les récepteurs sont activés, quatre sismogrammes.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrr}
+        \toprule
+        Cas & $N$ & Éléments & Nœuds & Champs + maillage (Mo) \\
+        \midrule
+        S & 20  & 8\,000     & 68\,921     & 21,503 \\
+        M & 60  & 216\,000   & 1\,771\,561 & 552,727 \\
+        L & 120 & 1\,728\,000 & 13\,997\,521 & 4\,367,227 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Configurations de référence et volumes binaires mesurés.}
+    \label{tab:configurations}
+\end{table}
+
+S, M et L couvrent un facteur six en nombre d'éléments par
+direction et environ 203 en nombre de nœuds. Les sorties de L
+occupent environ 4,37~Go par essai, compatibles avec le budget
+de travail de 70~Go déclaré dans le protocole. Les trois tailles
+ont été exécutées sur le GPU utilisé. La mémoire unifiée empêche
+cependant de déduire de cette observation une occupation VRAM
+maximale fiable. Les tailles intermédiaires $N=30,40,80,100$
+complètent les études de tendance.
+
+\subsection{Définition des temps et répétabilité}
+
+Nous séparons les phases suivantes.
+
+\begin{itemize}
+    \item \textbf{Initialisation} : initialisation de Kokkos,
+    construction du maillage, allocation et préparation du solveur.
+    \item \textbf{Calcul numérique} : évolution du champ,
+    échantillonnage aux récepteurs lorsqu'ils sont activés et
+    opérations de gestion des pas.
+    \item \textbf{Traitements} : statistiques, extraction,
+    compression et rendu, selon l'expérience.
+    \item \textbf{Entrées/sorties} : préparation et écriture
+    des données, synchronisation des fichiers et relecture.
+\end{itemize}
+
+Les chronomètres C++ utilisent \texttt{std::chrono::steady\_clock}.
+Le temps interne total de la simulation inclut l'initialisation et
+la finalisation de Kokkos, hors écriture du rapport de mesure.
+Les comparaisons de workflows utilisent le temps mural mesuré
+avec \texttt{perf\_counter}, du lancement de la simulation à
+la fin du post-traitement lorsqu'il existe. Les visualisations
+illustratives, les vérifications numériques et le nettoyage sont
+exclus des temps des campagnes statistiques. Les études de
+visualisation incluent le rendu demandé dans leur workflow.
+
+Les essais de performance sont répétés cinq fois par configuration.
+Les médianes sont calculées séparément pour chaque taille et méthode.
+Les intervalles minimum--maximum indiquent la dispersion observée.
+Les comparaisons appariées alternent l'ordre des méthodes et
+calculent les gains avant agrégation. Toutes les répétitions
+enregistrées sont conservées. Les essais spécifiques de précision
+et d'échantillonnage VRAM ont un protocole distinct.
+
+Les volumes utilisent des unités décimales (1~Mo = $10^6$ octets,
+1~Go = $10^9$ octets), sauf les capacités matérielles exprimées
+en Mio et Gio.
+Les pressions sont exprimées en unités du modèle et les
+variances dans ces unités au carré.
+
+\subsection{Synchronisation, mémoire unifiée et stockage}
+
+Les lancements de kernels CUDA étant asynchrones, le solveur
+et les traitements instrumentés utilisent des synchronisations
+\texttt{Kokkos::fence()} pour attendre l'achèvement des opérations.
+La pression est stockée en mémoire unifiée
+(\texttt{Kokkos::SharedSpace}). Un accès depuis l'hôte
+peut provoquer une migration de pages du GPU vers le CPU,
+et le pas de calcul suivant peut nécessiter un retour des pages.
+
+Pour M, cinq paires d'exécutions avec et sans snapshots
+permettent de mesurer l'effet des sorties sur les pas suivants.
+L'écart médian, calculé sur les différences des temps des pas
+correspondants, est de 1,153~ms, avec un intervalle
+[1,043~; 1,172]~ms. Il caractérise l'effet de la sortie sur le
+calcul suivant, avec une contribution possible des migrations
+UVM. Les migrations elles-mêmes ne sont pas isolées par cette sonde.
+
+Les écritures peuvent être mises en cache par le système.
+Nous distinguons le temps d'écriture jusqu'à la fermeture
+du fichier et le temps de persistance défini par
+\[
+    T_{\mathrm{persistance}}
+    =T_{\mathrm{ecriture}}+T_{\mathrm{fsync}}.
+\]
+La référence ad hoc, la comparaison des workflows, les études
+OpenMP, les coupes, le modèle CFL et la comparaison des workflows
+P6 utilisent \texttt{fsync}. Les expériences de compression,
+d'histogrammes, de carte maximale et de comparaison des formats
+PPM mesurent l'écriture jusqu'à fermeture. Les relectures sont
+immédiates et sans purge du cache, donc potentiellement à chaud.
+Ces différences sont prises en compte lors de l'interprétation.
+
+\subsection{Contrôle de l'instrumentation et limites}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lcc}
+        \toprule
+        Simulation M & Médiane (s) & Min--max (s) \\
+        \midrule
+        Sans chronomètres par phase & 6,399 & [6,380 ; 6,441] \\
+        Avec chronomètres par phase & 6,360 & [6,351 ; 6,400] \\
+        \bottomrule
+    \end{tabular}
+    \caption{Contrôle du surcoût des sondes sur cinq paires
+    de simulations avec sauvegarde des snapshots synchronisée.}
+    \label{tab:instrumentation}
+\end{table}
+
+Le surcoût relatif médian apparié est de $-0,62\,\%$
+(intervalle [$-1,29$~; $-0,15$]~\%). Aucun surcoût positif
+des chronomètres n'a été détecté dans ce test. Cette vérification
+porte sur l'instrumentation par phase, avec les synchronisations
+nécessaires au solveur dans les deux cas.
+
+Le suivi de la VRAM par échantillonnage toutes les 0,2~s
+donne un pic observé de 164~Mio pour M et L, avec respectivement
+3 et 26 relevés du processus. Aucun relevé exploitable n'a été
+obtenu pour S. Ces observations ponctuelles et l'utilisation
+de la mémoire unifiée ne permettent pas d'estimer la mémoire
+maximale nécessaire au solveur.
+
+Les configurations et les mesures brutes sont disponibles dans
+\path{benchmarks/results/}. Les scripts des expériences et des
+figures sont dans \path{scripts/benchmarks/} et
+\path{scripts/visualisation/}.
+Les instructions de reproduction figurent dans le README.
+Les tableaux de mesures peuvent être reproduits à partir des
+CSV et JSON par le script \path{scripts/benchmarks/report_tables.py}.
+Les métadonnées des campagnes identifient le commit
+\texttt{9e33245} du projet, qui référence Kokkos 4.7.2
+(\texttt{6739bc623}). Cette version a été introduite pour
+la compatibilité avec CUDA~13 sur CREMI. L'en-tête de configuration consulté sur kynes indique
+également cette version.
+Le lanceur sélectionne le toolkit CUDA~13.0 lorsqu'il est
+installé dans \path{/usr/local/cuda-13.0/}. La version UMD~13.4
+est celle indiquée par le pilote. La version effective de
+\texttt{nvcc} n'a pas été enregistrée. Pour reproduire les
+mesures, il convient de conserver la référence Kokkos
+associée au commit des expériences.
+
+\section{Référence ad hoc et coût des données}
+
+\subsection{Nature des sorties et modèle de volume}
+
+Les snapshots contiennent les pressions aux nœuds en float32.
+Les coordonnées $x,y,z$ sont enregistrées une seule fois
+par simulation, dans le même ordre que les pressions.
+Les sismogrammes contiennent les pressions interpolées aux
+quatre récepteurs et les instants correspondants.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp1/propagation_L-n120-run01.pdf}
+    \caption{Propagation de l'onde dans le plan $z=1000$~m,
+    pour L, à 0,401, 0,601 et 0,801~s.}
+    \label{fig:propagation}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.76\linewidth]{tp1/sismos_L-n120-run01.pdf}
+    \caption{Signaux temporels aux quatre récepteurs pour L.}
+    \label{fig:sismogrammes}
+\end{figure}
+
+Pour $n_s$ snapshots, $n_t$ pas et $R$ récepteurs, les volumes
+binaires en octets s'écrivent
+\[
+    V_{\mathrm{champ}}=4N_g,\qquad
+    V_{\mathrm{snapshots}}=N_g(12+4n_s),\qquad
+    V_{\mathrm{sismos}}=8+4n_t(R+1).
+\]
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\linewidth]{tp1/volume_model.pdf}
+    \caption{Volumes binaires mesurés pour les sept tailles,
+    maillage compris pour les snapshots (échelles logarithmiques).}
+    \label{fig:volume_adhoc}
+\end{figure}
+
+Les volumes de la figure~\ref{fig:volume_adhoc} concordent avec ce modèle. Pour L,
+un champ occupe 55,990~Mo et 75 champs avec leur maillage
+occupent 4,367~Go. Le volume des sismogrammes est constant
+à 29,988~Ko, puisque $R=4$ et $n_t=1499$.
+À fréquence fixe, les snapshots croissent en
+$\mathcal{O}(N_g)$ et les sismogrammes en
+$\mathcal{O}(Rn_t)$, indépendamment du raffinement spatial.
+
+\subsection{Coûts du workflow et contribution des entrées/sorties}
+
+Ces différences de volume doivent être confrontées aux temps
+de traitement. La référence mesure le workflow statistique complet
+avec les deux types de sorties activés, sur sept tailles et cinq
+répétitions. Les données sauvegardées sont analysées avec NumPy
+pour obtenir le minimum, le maximum, le maximum absolu, la moyenne
+et la variance.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp1/workflow_times.pdf}
+    \caption{Temps médians des phases du workflow ad hoc
+    et dispersion min--max.}
+    \label{fig:workflow_adhoc}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lrrr}
+        \toprule
+        Phase (s) & S & M & L \\
+        \midrule
+        Initialisation & 0,139 & 0,227 & 0,330 \\
+        Solveur & 0,252 & 1,336 & 7,042 \\
+        Écriture snapshots & 0,489 & 7,052 & 57,021 \\
+        Fsync snapshots & 0,042 & 0,062 & 0,114 \\
+        Lecture snapshots & 0,237 & 5,075 & 43,233 \\
+        Statistiques (deux sorties) & 0,018 & 0,470 & 3,556 \\
+        JSON, écriture + fsync & 0,0029 & 0,0026 & 0,0048 \\
+        \midrule
+        Workflow complet & 1,390 & 14,424 & 111,960 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Médianes des principales phases sur S, M et L.
+    Les médianes par phase sont calculées séparément et
+    le temps global est mesuré directement.}
+    \label{tab:temps_adhoc}
+\end{table}
+
+La figure~\ref{fig:workflow_adhoc} et le tableau~\ref{tab:temps_adhoc}
+montrent que le temps du solveur augmente d'un facteur proche de 28 entre
+S et L, tandis que le workflow complet augmente d'un facteur
+80,5. Pour L, l'écriture et la relecture des snapshots
+nécessitent environ 57 et 43~s, contre 3,56~s de statistiques.
+Les sismogrammes n'occupent que quelques millisecondes
+d'écriture, de lecture et d'analyse.
+
+Nous définissons la part des E/S binaires par
+\[
+    R_{\mathrm{E/S}}
+    = 100\frac{T_{\mathrm{ecriture}}+T_{\mathrm{fsync}}
+                 +T_{\mathrm{lecture}}}{T_{\mathrm{workflow}}}.
+\]
+Le numérateur regroupe les snapshots, le maillage et les
+sismogrammes. Le JSON des statistiques est compté séparément.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\linewidth]{tp1/io_share.pdf}
+    \caption{Contribution des E/S binaires au temps du workflow.}
+    \label{fig:io_share}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrr}
+        \toprule
+        Cas & Workflow min--max (s) &
+        E/S médiane [min--max] (\%) & E/S / calcul \\
+        \midrule
+        S & [1,338 ; 1,543] & 55,60 [54,61 ; 59,85] & 3,10 \\
+        M & [14,179 ; 14,641] & 84,51 [84,08 ; 85,01] & 9,19 \\
+        L & [106,950 ; 114,011] & 90,04 [89,54 ; 90,34] & 14,37 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Contribution des entrées/sorties et dispersion.}
+    \label{tab:io_share}
+\end{table}
+
+La part des E/S (figure~\ref{fig:io_share}) croît sur les sept tailles
+et dépasse 90~\%
+pour L. Leur coût est alors environ quatorze fois celui du
+solveur. L'optimisation du calcul numérique a donc un potentiel
+limité sur ce workflow tant que les sorties restent volumineuses.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.94\linewidth]{tp1/write_persistence.pdf}
+    \caption{Temps d'écriture avec et sans le coût de fsync
+    comptabilisé, dans les mêmes essais synchronisés.}
+    \label{fig:persistance}
+\end{figure}
+
+Pour L, le coût médian de fsync des snapshots (0,114~s) est
+faible devant celui de l'écriture (57,021~s). Une part importante
+du coût est déjà supportée lors de la préparation et des appels
+d'écriture. Ce résultat caractérise notre montage NFS et
+inclut les éventuels transferts UVM lors de la préparation des
+sorties. Les courbes ne proviennent pas de deux campagnes
+distinctes avec et sans fsync.
+
+Le modèle de volume appliqué à 19 milliards de nœuds et
+75 snapshots conduit à 5,7~To de champs et 228~Go de maillage,
+soit 5,928~To. La section~\ref{sec:scaling} étend ce modèle
+en tenant compte du raffinement temporel.
+
+\section{Comparaison des approches ad hoc et in situ}
+
+La référence met en évidence le poids croissant des entrées/sorties
+pour les snapshots. Nous étudions maintenant dans quelle mesure
+le calcul direct des statistiques pendant la simulation permet
+d'éviter ce coût, à information statistique équivalente.
+
+\subsection{Statistiques choisies et calcul en flux}
+
+Pour un ensemble de $n$ valeurs de pression $p_i$, nous
+évaluons le minimum, le maximum, le maximum absolu, la moyenne
+et la variance de population,
+\[
+    p_{\min}=\min_i p_i,\qquad
+    p_{\max}=\max_i p_i,\qquad
+    A_{\max}=\max_i |p_i|,
+\]
+\[
+    \mu=\frac{1}{n}\sum_i p_i,\qquad
+    \sigma^2=\frac{1}{n}\sum_i(p_i-\mu)^2.
+\]
+Les extrema caractérisent les amplitudes de l'onde,
+la moyenne sa composante moyenne signée et la variance
+la dispersion des pressions. Les statistiques sont spatiales,
+sans pondération volumique des nœuds, pour chaque snapshot.
+Elles sont temporelles et calculées par récepteur pour les
+sismogrammes.
+
+Le post-traitement NumPy charge successivement les champs.
+Pendant la simulation, les extrema sont obtenus par des
+réductions Kokkos et les moments par l'algorithme de Welford,
+avec des accumulateurs en double précision. Cet algorithme
+actualise un état de taille constante $(n,\mu,M_2)$,
+\[
+    \delta=x_n-\mu_{n-1},\qquad
+    \mu_n=\mu_{n-1}+\delta/n,\qquad
+    M_{2,n}=M_{2,n-1}+\delta(x_n-\mu_n),
+\]
+puis calcule $\sigma^2=M_{2,n}/n$. Les états partiels sont
+fusionnés lors de la réduction parallèle. Les sismogrammes
+utilisent un état indépendant par récepteur.
+
+Les cinq statistiques sont calculables exactement en flux au
+sens algorithmique (aux arrondis près). Leur état cumulé ne
+nécessite pas de conserver l'historique du champ.
+Un histogramme offre une représentation discrétisée de la
+distribution, dont les effectifs sont calculables exactement
+pour des classes fixées (section~\ref{sec:histogram}).
+Les analyses nécessitant l'organisation spatiale ou temporelle
+des valeurs individuelles demandent de conserver cette
+information. Nous proposons à cette fin les coupes, la
+compression de champs sélectionnés et une carte maximale.
+
+\subsection{Protocole de comparaison}
+
+Les snapshots et les sismogrammes sont isolés dans des
+exécutions distinctes, contrairement à la référence précédente
+où les deux sorties étaient actives. Les deux méthodes
+traitent 75 champs à cadence $k=20$ pour les snapshots, ou les
+1499 échantillons de chaque récepteur pour les sismogrammes.
+
+La comparaison comporte 140 exécutions chronométrées
+(7 tailles, 2 catégories de données, 2 méthodes et 5 répétitions),
+auxquelles s'ajoutent trois références in situ à chaque pas
+pour les expériences de précision. Les écritures sont
+synchronisées par fsync dans les deux workflows.
+
+En in situ, les champs ou les signaux bruts ne sont pas écrits.
+Les statistiques sont sauvegardées en JSON, au cours de la
+boucle pour les snapshots et en fin d'exécution pour les
+résultats par récepteur. Les mesures distinguent les E/S brutes,
+le calcul des statistiques et les écritures des résultats.
+
+\subsection{Performances et coûts des deux workflows}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_comparison/costs_snapshots.pdf}
+    \caption{Coûts par simulation des snapshots, à cadence égale
+    $k=20$. Les courbes continues correspondent à l'ad hoc et
+    les courbes discontinues à l'in situ. Les E/S brutes nulles
+    en in situ sont absentes de l'échelle logarithmique.}
+    \label{fig:costs_snapshots}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_comparison/costs_sismograms.pdf}
+    \caption{Coûts des traitements des sismogrammes, avec
+    échantillonnage aux récepteurs à chaque pas.}
+    \label{fig:costs_sismograms}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{lrrrr}
+        \toprule
+        & \multicolumn{2}{c}{Snapshots} & \multicolumn{2}{c}{Sismogrammes} \\
+        Phase (s), cas L & Ad hoc & In situ & Ad hoc & In situ \\
+        \midrule
+        Solveur & 5,511 & 4,901 & 5,273 & 5,297 \\
+        Écriture brute + fsync & 40,877 & 0 & 0,00387 & 0 \\
+        Lecture brute & 40,998 & 0 & 0,00022 & 0 \\
+        Statistiques & 3,455 & 0,127 & 0,00015 & 0,000031 \\
+        JSON + fsync & 0,00266 & 0,00364 & 0,00258 & 0,00497 \\
+        Workflow complet & 91,433 & 5,495 & 5,735 & 5,688 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Médianes par phase sur L. Les deux catégories
+    de sorties correspondent à des simulations distinctes.}
+    \label{tab:comparaison_phases}
+\end{table}
+
+La figure~\ref{fig:costs_snapshots} et le tableau~\ref{tab:comparaison_phases}
+mettent en évidence deux sources de gain pour les snapshots. La première,
+dominante, est l'élimination de l'écriture et de la relecture
+des champs bruts (environ 82~s pour L). La seconde tient à
+l'implémentation du calcul d'analyse, dont la durée passe
+de 3,455 à 0,127~s sur L. Cette différence inclut les effets
+du langage, des bibliothèques et du placement CPU/GPU.
+L'écart de temps du solveur est compatible avec les
+migrations UVM associées aux sorties du champ.
+
+Pour les sismogrammes (figure~\ref{fig:costs_sismograms}), les E/S brutes représentent
+quelques millisecondes, tandis que le solveur nécessite
+plusieurs secondes pour L. La suppression de ces E/S a
+donc un effet limité sur la durée totale.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\linewidth]{tp2_comparison/total_snapshots.pdf}
+    \caption{Temps mural médian du workflow des snapshots,
+    avec dispersion min--max.}
+    \label{fig:total_snapshots}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\linewidth]{tp2_comparison/total_sismograms.pdf}
+    \caption{Temps mural médian du workflow des sismogrammes,
+    avec dispersion min--max.}
+    \label{fig:total_sismograms}
+\end{figure}
+
+Les temps globaux (figures~\ref{fig:total_snapshots} et
+~\ref{fig:total_sismograms}) incluent les traitements nécessaires
+à la production des mêmes statistiques. Le gain est calculé
+pour chaque paire de répétitions,
+\[
+    G=100\frac{T_{\mathrm{ad}}-T_{\mathrm{in}}}{T_{\mathrm{ad}}}.
+\]
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lcrrl}
+        \toprule
+        Données & Cas & Ad hoc (s) & In situ (s) & Gain [min--max] (\%) \\
+        \midrule
+        Snapshots & S & 1,290 & 0,373 & 70,78 [64,47 ; 72,50] \\
+                  & M & 12,543 & 0,844 & 93,40 [92,80 ; 94,07] \\
+                  & L & 91,433 & 5,495 & 94,12 [93,96 ; 94,13] \\
+        Sismogrammes & S & 0,461 & 0,431 & 6,29 [$-1,55$ ; 19,02] \\
+                     & M & 0,942 & 0,875 & 6,22 [5,04 ; 14,64] \\
+                     & L & 5,735 & 5,688 & 0,72 [$-0,23$ ; 1,64] \\
+        \bottomrule
+    \end{tabular}
+    \caption{Temps médians et gains médians calculés par paire.}
+    \label{tab:gains}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.94\linewidth]{tp2_comparison/workflow_gain.pdf}
+    \caption{Évolution des gains appariés et de leur dispersion.}
+    \label{fig:workflow_gain}
+\end{figure}
+
+La figure~\ref{fig:workflow_gain} confirme que, pour les snapshots,
+le gain augmente globalement avec la
+taille et dépasse 94~\% sur L, avec une très faible dispersion.
+Pour les sismogrammes L, l'intervalle de gains contient zéro.
+Le bénéfice est donc faible et variable. La conservation
+des signaux complets reste justifiée dans cette expérience.
+
+\subsection{Volumes conservés}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_comparison/writes.pdf}
+    \caption{Volume des données brutes et statistiques,
+    et coût d'écriture avec fsync.}
+    \label{fig:writes}
+\end{figure}
+
+Dans la figure~\ref{fig:writes}, le volume sauvegardé pour les
+snapshots (JSON inclus) évolue
+de 21,531~Mo à 4,367~Go en ad hoc sur S--L, contre environ
+29~Ko en in situ à chaque taille. Pour L, cela correspond à
+un facteur de réduction voisin de 150\,000. À cadence fixe,
+le volume des statistiques est indépendant du nombre de nœuds.
+Pour les sismogrammes, la réduction est d'environ 31,4~Ko
+à 1,42~Ko, soit un facteur 22. Ces réductions résultent de
+la sélection d'information. Les valeurs de pression originales
+ne sont pas reconstructibles à partir des cinq statistiques.
+
+\subsection{Validation à cadence identique}
+
+Les écarts absolus sont calculés entre les statistiques
+des deux méthodes aux mêmes instants et pour les mêmes
+récepteurs, sur l'ensemble des essais.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lrrrr}
+        \toprule
+        & \multicolumn{2}{c}{Snapshots} & \multicolumn{2}{c}{Sismogrammes} \\
+        Statistique & Médiane & Maximum & Médiane & Maximum \\
+        \midrule
+        Minimum & $5,22\,10^{-8}$ & $5,36\,10^{-6}$ & $4,84\,10^{-8}$ & $8,05\,10^{-7}$ \\
+        Maximum & $5,96\,10^{-8}$ & $4,95\,10^{-6}$ & $4,10\,10^{-8}$ & $1,78\,10^{-6}$ \\
+        Max. absolu & $5,96\,10^{-8}$ & $5,36\,10^{-6}$ & $4,84\,10^{-8}$ & $8,05\,10^{-7}$ \\
+        Moyenne & $1,47\,10^{-9}$ & $7,62\,10^{-8}$ & $5,15\,10^{-9}$ & $3,50\,10^{-8}$ \\
+        Variance & $4,74\,10^{-11}$ & $6,76\,10^{-10}$ & $1,70\,10^{-10}$ & $1,31\,10^{-8}$ \\
+        \bottomrule
+    \end{tabular}
+    \caption{Écarts numériques absolus. La variance s'exprime
+    en unités de pression au carré.}
+    \label{tab:validation}
+\end{table}
+
+Les écarts sont faibles et compatibles avec les arrondis,
+les ordres de réduction et les variations numériques entre
+simulations indépendantes. Cette comparaison établit une
+concordance numérique sans imposer de seuil d'acceptation
+arbitraire.
+
+\subsection{Granularité temporelle et précision}
+
+Une référence in situ calculée aux 1499 pas est obtenue
+pour S, M et L. Elle est ensuite sous-échantillonnée
+aux indices $I_k=\{0,k,2k,\ldots\}$ afin d'isoler l'effet
+de la cadence sur une même trajectoire.
+
+En notant $A_j=\max_i|p_i(t_j)|$ et $\mu_j$ la moyenne
+spatiale au pas $j$, les deux erreurs étudiées sont
+\[
+    E_A(k)=100\frac{\max_j A_j-\max_{j\in I_k} A_j}
+                             {\max_j A_j},\qquad
+    E_\mu(k)=\left|
+        \frac{\sum_{j\in I_k}\mu_j}{|I_k|}
+        -\frac{\sum_j\mu_j}{n_t}\right|.
+\]
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_comparison/peak_evolution_n120.pdf}
+    \caption{Maximum spatial de l'amplitude pour L. La référence
+    est calculée à chaque pas in situ et les points proviennent
+    du premier essai ad hoc à cadence 20.}
+    \label{fig:peak_evolution}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_comparison/temporal_precision.pdf}
+    \caption{Erreur de sous-échantillonnage obtenue en sélectionnant
+    les indices de la même trajectoire de référence.}
+    \label{fig:precision_temporelle}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrr}
+        \toprule
+        Cas & $E_A(20)$ & $E_A(45)$ & $E_A(50)$ & $E_\mu(20)$ \\
+        \midrule
+        S & 6,35\,\% & 20,32\,\% & 6,35\,\% & $2,18\,10^{-7}$ \\
+        M & 3,19\,\% & 23,45\,\% & 3,19\,\% & $1,54\,10^{-9}$ \\
+        L & 0,36\,\% & 33,02\,\% & 0,36\,\% & $1,80\,10^{-10}$ \\
+        \bottomrule
+    \end{tabular}
+    \caption{Exemples d'erreurs dues à la cadence.}
+    \label{tab:precision_temporelle}
+\end{table}
+
+La figure~\ref{fig:precision_temporelle} montre que le pic manqué
+dépend de la position des instants sélectionnés.
+Pour L, $k=45$ manque 33,02~\% du pic, contre 0,36~\% pour
+$k=50$. Ces ensembles d'instants ne sont pas emboîtés.
+La moyenne signée est moins affectée en valeur absolue, mais
+elle peut masquer des variations locales par compensation des
+signes. La comparaison complémentaire des essais ad hoc réels
+à $k=20$ et de la référence sous-échantillonnée donne un
+écart maximal du pic de $2,86\,10^{-6}$ sur L, bien inférieur
+à la perte de pic liée à la cadence.
+
+L'analyse à chaque pas permet donc de préserver des
+événements transitoires sans écrire un champ complet à
+chaque instant. Le coût de cette cadence plus fine dépend
+du traitement choisi, étudié notamment pour la carte maximale.
+
+\subsection{Coût de la résolution temporelle}
+
+Le tableau~\ref{tab:dense_cost} reprend les durées internes
+de simulation pour les références à chaque pas et les essais
+à la cadence 20.
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{crrrlr}
+        \toprule
+        Cas & $k$ & Instants & Analyse (s) & Simulation (s) & JSON (Ko) \\
+        \midrule
+        S & 20 & 75 & 0,0061 & 0,211 [0,205 ; 0,216] & 28,869 \\
+        S & 1 & 1499 & 0,1143 & 0,323 & 572,651 \\
+        M & 20 & 75 & 0,0211 & 0,738 [0,631 ; 0,748] & 29,057 \\
+        M & 1 & 1499 & 0,4036 & 1,034 & 575,857 \\
+        L & 20 & 75 & 0,1266 & 5,372 [5,265 ; 5,383] & 29,116 \\
+        L & 1 & 1499 & 2,5234 & 7,649 & 577,169 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Coût des statistiques de snapshots pour les deux
+    cadences in situ. À $k=20$, médiane de cinq essais, avec
+    min--max pour le temps total C++. À $k=1$, une simulation
+    de référence par taille. Écritures avec fsync dans les deux cas.}
+    \label{tab:dense_cost}
+\end{table}
+
+Pour L, le passage de 75 à 1499 analyses multiplie
+le temps consacré aux statistiques par 19,93. Le coût
+moyen d'une analyse reste voisin de 1,69~ms aux deux
+cadences. Cette évolution est cohérente avec un coût de
+réduction approximativement proportionnel au nombre
+d'instants analysés, à taille de champ constante.
+La durée interne de la simulation augmente de 42,37~\%,
+de 5,372 à 7,649~s. Cette comparaison donne un ordre de
+grandeur du surcoût, puisque la référence à $k=1$ repose
+sur une seule exécution par taille.
+
+La référence à chaque pas conserve le maximum sur la
+trajectoire discrète et supprime l'erreur de sous-échantillonnage
+mesurée précédemment. Pour L, elle produit environ 577~Ko
+de statistiques, alors que la sauvegarde des 1499 champs
+bruts représenterait 83,929~Go, auxquels s'ajouterait le
+maillage. Les sismogrammes sont déjà échantillonnés à
+chaque pas dans les deux modes. Les écarts de leurs
+statistiques à cadence identique relèvent des différences
+numériques entre traitements et simulations.
+
+\section{Influence du placement CPU/GPU}
+
+Pour comprendre l'effet du placement des analyses, nous comparons
+le calcul des extrema sur CPU et GPU. Les 70 simulations CUDA
+couvrent sept tailles et cinq répétitions par placement.
+Le solveur et les autres statistiques restent sur GPU dans
+les deux configurations. À chacun des 75 instants analysés,
+la version CPU copie le champ vers un buffer hôte et calcule
+les extrema séquentiellement. La version GPU réalise une
+réduction parallèle et copie seulement l'état réduit vers
+l'hôte. Les buffers sont alloués avant la boucle et les
+copies ainsi que les kernels sont synchronisés.
+
+\subsection{Volumes transférés et coût des opérations}
+
+Le volume cumulé des copies explicites est $4N_gn_s$ sur
+CPU, contre $24n_s$ octets sur GPU. Les 24 octets
+correspondent à deux extrema en double précision, un
+indicateur de validité et le remplissage de la structure.
+Le maximum absolu est déduit des extrema.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\linewidth]{tp2_cpu_gpu/cpu_gpu_volume.pdf}
+    \caption{Volumes des copies explicites vers l'hôte.
+    Les migrations UVM implicites sont exclues de ces compteurs.}
+    \label{fig:cpu_gpu_volume}
+\end{figure}
+
+Pour S, M et L, les volumes CPU sont respectivement
+20,676, 531,468 et 4199,256~Mo, contre 1,8~Ko pour les
+75 résultats GPU à chaque taille. Les volumes CPU suivent
+ainsi le nombre de nœuds, tandis que la taille du résultat
+réduit reste constante.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_cpu_gpu/cpu_gpu_breakdown.pdf}
+    \caption{Décomposition des temps cumulés des extrema.
+    Les composantes sont des médianes indépendantes.}
+    \label{fig:cpu_gpu_breakdown}
+\end{figure}
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrr}
+        \toprule
+        & \multicolumn{2}{c}{CPU (ms)} & \multicolumn{2}{c}{GPU (ms)} \\
+        Cas & Copie & Calcul & Calcul & Retour + finalisation \\
+        \midrule
+        S & 2,475 & 3,994 & 1,442 & 0,458 \\
+        M & 38,099 & 106,325 & 4,383 & 0,465 \\
+        L & 281,512 & 850,753 & 25,457 & 0,519 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Coûts médians cumulés des 75 réductions.}
+    \label{tab:cpu_gpu_phases}
+\end{table}
+
+La décomposition de la figure~\ref{fig:cpu_gpu_breakdown}
+montre que, pour L, le calcul seul est environ 33 fois plus rapide
+sur GPU. Les opérations portent pourtant sur le même
+nombre de valeurs. Le parallélisme du GPU et la lecture
+efficace du champ dans sa mémoire favorisent la réduction.
+La copie du résultat reste faible (0,519~ms retour et
+finalisation compris), alors que celle du champ complet
+coûte 281,512~ms. Les coûts fixes expliquent une accélération
+moindre pour les petits maillages.
+
+\subsection{Accélération du traitement et du workflow}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.82\linewidth]{tp2_cpu_gpu/cpu_gpu_total.pdf}
+    \caption{Durée médiane cumulée du bloc de calcul des extrema,
+    transferts explicites compris.}
+    \label{fig:cpu_gpu_total}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{crrr}
+        \toprule
+        Cas & CPU [min--max] (ms) & GPU [min--max] (ms) & Rapport \\
+        \midrule
+        S & 6,490 [6,437 ; 6,591] & 1,900 [1,891 ; 2,156] & 3,41 \\
+        M & 144,211 [143,798 ; 145,751] & 4,851 [4,803 ; 5,137] & 29,73 \\
+        L & 1132,249 [1130,813 ; 1138,658] & 25,975 [25,151 ; 27,127] & 43,59 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Temps du traitement et rapports des médianes.}
+    \label{tab:cpu_gpu_total}
+\end{table}
+
+Le facteur 43,59 du tableau~\ref{tab:cpu_gpu_total} concerne les extrema.
+L'accélération globale est plus modérée. Sur L, le temps
+mural de la simulation passe de 6,560 à 5,422~s
+(facteur 1,21), puisque le solveur et les autres traitements
+occupent également une part importante de l'exécution.
+Les chronomètres ne mesurent séparément ni toutes les
+migrations UVM ni une version CPU multithread optimisée.
+Cette expérience établit l'intérêt du placement GPU pour
+le traitement des extrema étudié.
+
+\section{Histogrammes en flux}
+\label{sec:histogram}
+
+\subsection{Choix des classes et signification scientifique}
+
+Les extrema et les moments résument le champ de pression en
+quelques valeurs. Pour étudier plus finement sa distribution,
+nous considérons l'histogramme des pressions nodales.
+Pour des bornes $b_j$ et $b_{j+1}$, l'effectif est
+$h_j(t)=\#\{i:b_j\le p_i(t)<b_{j+1}\}$, avec inclusion
+de la borne supérieure de la dernière classe.
+La densité est $f_j=h_j/[N_g(b_{j+1}-b_j)]$.
+Chaque nœud a le même poids.
+
+Une simulation ad hoc par taille fournit les bornes globales
+sur les 75 snapshots. La règle de Rice fixe
+$B=\lceil 2\sqrt[3]{75N_g}\rceil$, soit 346, 1021 et 2033
+classes pour S, M et L. Les bornes respectives sont
+$[-2,1861;0,9925]$, $[-3,3411;1,5142]$ et
+$[-8,1648;3,6565]$ (unités du modèle).
+Elles restent fixes pour tous les instants et les deux
+méthodes de chaque taille.
+
+Le calcul in situ sur CPU actualise les effectifs et deux
+compteurs de valeurs hors bornes. Il nécessite un état de
+taille $\mathcal{O}(B)$ et préserve exactement les effectifs
+des classes fixées. La représentation reste une approximation
+de la distribution continue et le choix de nouvelles classes
+peut nécessiter les valeurs originales. La détermination des
+bornes par une simulation de référence est exclue des
+mesures de surcoût.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_histogram/histogram_evolution.pdf}
+    \caption{Distributions nodales ad hoc à trois instants,
+    avec abscisse logarithmique symétrique et ordonnée logarithmique.}
+    \label{fig:histogram_evolution}
+\end{figure}
+
+Dans la figure~\ref{fig:histogram_evolution}, les distributions
+évoluent au cours du temps. Pour L, la fraction des nœuds dans la classe contenant zéro
+diminue de 93,08~\% à 0,401~s, à 76,94~\% à 0,601~s,
+puis 54,11~\% à 0,801~s. Cette évolution est cohérente
+avec l'extension du champ perturbé. Les classes diffèrent
+entre tailles, ce qui limite la comparaison directe des
+hauteurs des densités entre S, M et L.
+
+\subsection{Coût et validation}
+
+La campagne comprend trois références ad hoc et 30
+simulations in situ. Cinq paires par taille comparent les
+statistiques usuelles avec et sans histogramme CPU.
+Le temps total C++ est mesuré jusqu'à fermeture des
+fichiers sans fsync.
+
+La distance en variation totale entre les histogrammes
+de référence et ceux mesurés est
+\[
+    D_{\mathrm{TV}}=\frac{1}{2N_g}
+    \sum_{j=1}^{B+2}|h_j^{\mathrm{ad}}-h_j^{\mathrm{in}}|,
+\]
+en incluant les deux classes hors bornes.
+Les maxima observés sont $5,80\,10^{-5}$,
+$1,07\,10^{-5}$ et $2,36\,10^{-6}$ pour S, M et L.
+Ces très faibles écarts incluent également les variations
+numériques du solveur entre simulations indépendantes. Le
+nombre de valeurs de chaque côté des bornes reste au plus
+égal à un par snapshot dans cette expérience.
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{crrr}
+        \toprule
+        Cas & Calcul histogrammes (s) & Surcoût [min--max] (\%) &
+        JSON avec histogrammes (Ko) \\
+        \midrule
+        S & 0,075 & 60,84 [50,26 ; 62,88] & 120,868 \\
+        M & 0,914 & 157,16 [124,20 ; 158,08] & 291,691 \\
+        L & 6,335 & 128,88 [125,62 ; 129,31] & 541,616 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Coût cumulé, surcoût médian apparié et volume
+    des résultats des statistiques enrichies.}
+    \label{tab:histogram_overhead}
+\end{table}
+
+Sur L, l'ajout de l'histogramme nécessite 6,335~s de calcul,
+avec une dispersion de [6,322~; 6,350]~s.
+Le surcoût total médian est de 6,738~s. Il reflète notamment
+le parcours CPU et les accès au champ depuis l'hôte.
+Une implémentation parallèle sur GPU est une perspective
+d'amélioration. Malgré ce coût, le résultat de 542~Ko est
+très compact face aux 4,367~Go de sorties complètes.
+Le traitement présente un intérêt scientifique lorsque la
+distribution est recherchée et que les classes peuvent
+être définies avant la simulation. Le surcoût de cet essai
+est celui de l’ajout de l’histogramme aux statistiques
+in situ usuelles.
+
+\section{Réduction des données par extraction de coupes}
+
+Les statistiques caractérisent les pressions sans conserver
+leur répartition spatiale. Lorsque l'étude porte sur un plan,
+une coupe numérique conserve les pressions des nœuds sélectionnés.
+Le solveur continue de calculer le champ 3D. Les nœuds
+appartenant au plan GLL le plus proche sont identifiés
+une seule fois et leurs indices sont réutilisés pour
+extraire les pressions sur l'hôte.
+
+La campagne compare 75 snapshots complets et 75 coupes
+du plan médian $xy$ à $z=1000$~m, situé à 10~m de la
+coordonnée verticale de la source, avec rendu de trois instants
+communs (indices 0, 740 et 1480) après la simulation.
+Sept tailles et cinq répétitions des deux méthodes
+donnent 70 essais avec fsync.
+Pour un maillage cubique et $n_s$ sorties, les volumes
+sont
+\[
+    V_{3D}=(12+4n_s)(PN+1)^3,\qquad
+    V_{2D}=(12+4n_s)(PN+1)^2.
+\]
+Leur rapport est $PN+1$, soit 41, 121 et 241 pour S, M
+et L. Les pressions des nœuds retenus conservent leur précision.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.79\linewidth]{tp2_slices/slice_volume.pdf}
+    \caption{Évolution des volumes de sortie 3D et 2D
+    avec le maillage.}
+    \label{fig:slice_volume}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.79\linewidth]{tp2_slices/slice_extraction.pdf}
+    \caption{Coût cumulé de l'extraction comparé à l'écriture
+    économisée (fsync compris).}
+    \label{fig:slice_extraction}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{crrrrl}
+        \toprule
+        Cas & 3D (Mo) & 2D (Mo) & Extr. (s) & E/S sauvée (s) &
+        Gain workflow [min--max] (s) \\
+        \midrule
+        S & 21,503 & 0,524 & 0,0033 & 0,406 & 0,391 [0,305 ; 0,471] \\
+        M & 552,727 & 4,568 & 0,0190 & 5,172 & 5,637 [5,397 ; 5,750] \\
+        L & 4367,227 & 18,121 & 0,1088 & 40,346 & 43,837 [43,582 ; 44,594] \\
+        \bottomrule
+    \end{tabular}
+    \caption{Volumes mesurés et coûts médians. Les gains
+    d'écriture et de workflow sont appariés.}
+    \label{tab:slice_results}
+\end{table}
+
+Le tableau~\ref{tab:slice_results} confirme les tendances des
+figures~\ref{fig:slice_volume} et~\ref{fig:slice_extraction}.
+Pour L, le volume est réduit de 99,59~\%. Le temps
+d'écriture synchronisée passe de 40,800 à 0,486~s,
+pour un coût d'extraction de 0,109~s. La relecture
+des trois champs passe de 3,010 à 0,0013~s.
+La préparation et le rendu restent proches (3,726 et
+3,684~s), car le travail graphique final est similaire.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_slices/slice_postprocessing.pdf}
+    \caption{Coût du post-traitement pour trois images.}
+    \label{fig:slice_postprocessing}
+\end{figure}
+
+Le temps mural médian du workflow L passe de 53,587
+à 9,781~s. L'extraction est largement compensée par
+les économies d'écriture et de lecture.
+La sélection spatiale reste une décision préalable.
+Une nouvelle coupe ou une analyse volumique nécessite
+les valeurs situées hors du plan, qui ont été écartées.
+
+\section{Scalabilité et extrapolation}
+\label{sec:scaling}
+
+\subsection{Scalabilité forte avec OpenMP}
+
+Nous étudions maintenant l'évolution des performances avec
+le nombre de cœurs et la taille du problème.
+La scalabilité forte est étudiée pour un maillage fixe de
+$40^3$ éléments (531\,441 nœuds), 200 pas de temps,
+$\Delta t=1$~ms et une cadence $k=20$. Le nombre de
+threads varie de 1 à 6. Les cœurs physiques sont sélectionnés
+avec une affinité contrôlée, et les post-traitements ad hoc
+sont exécutés sur un seul cœur. Les simulations produisent
+soit les snapshots, soit les sismogrammes, avec cinq
+répétitions de chaque méthode, soit 120 essais.
+
+Avec $T(p)$ le temps médian à $p$ threads,
+l'accélération et l'efficacité sont
+\[
+    S(p)=\frac{T(1)}{T(p)},\qquad
+    E(p)=100\frac{S(p)}{p}.
+\]
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_strong_scaling/strong_scaling_snapshots.pdf}
+    \caption{Scalabilité forte OpenMP des snapshots.}
+    \label{fig:strong_snapshots}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_strong_scaling/strong_scaling_sismograms.pdf}
+    \caption{Scalabilité forte OpenMP des sismogrammes.}
+    \label{fig:strong_sismograms}
+\end{figure}
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{llrrrr}
+        \toprule
+        Données & Mode & $T(1)$ (s) & $T(6)$ (s) & $S(6)$ & $E(6)$ (\%) \\
+        \midrule
+        Snapshots & Ad hoc  & 34,449 & 7,102 & 4,85 & 80,85 \\
+                  & In situ & 33,818 & 6,447 & 5,25 & 87,42 \\
+        Sismogrammes & Ad hoc & 33,944 & 6,519 & 5,21 & 86,78 \\
+                     & In situ & 33,777 & 6,453 & 5,23 & 87,24 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Scalabilité forte du workflow complet à six threads.}
+    \label{tab:strong_results}
+\end{table}
+
+Comme le montre la figure~\ref{fig:strong_snapshots}, le temps
+du solveur à six threads est
+similaire dans les deux modes (6,418 et 6,412~s).
+En revanche, le workflow in situ atteint une efficacité
+supérieure de 6,57 points. L'écriture et le post-traitement
+faiblement parallélisés limitent les gains du workflow
+ad hoc, conformément à la loi d'Amdahl.
+Pour les sismogrammes, les coûts des sorties sont faibles
+et les efficacités très proches. Ces résultats sur CPU
+complètent les mesures CUDA, pour lesquelles les transferts
+entre le GPU et l'hôte peuvent accentuer les écarts.
+
+\subsection{Scalabilité faible avec OpenMP}
+
+Nous augmentons la taille du problème avec le nombre
+de threads, tout en conservant 8000 éléments par thread.
+Les dimensions physiques sont agrandies proportionnellement
+aux dimensions du maillage, afin de conserver la taille
+des éléments et le pas de temps. La campagne utilise 200
+pas et le même protocole de répétition que l'étude forte,
+soit 120 essais.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrr}
+        \toprule
+        Threads & Maillage & Éléments & Nœuds par thread \\
+        \midrule
+        1 & $20\times20\times20$ & 8000 & 68\,921 \\
+        2 & $40\times20\times20$ & 16000 & 68\,080,5 \\
+        3 & $40\times30\times20$ & 24000 & 67\,527 \\
+        4 & $40\times40\times20$ & 32000 & 67\,250,25 \\
+        5 & $40\times40\times25$ & 40000 & 66\,922,2 \\
+        6 & $40\times40\times30$ & 48000 & 66\,703,5 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Configurations de scalabilité faible.
+    Le partage des nœuds entre éléments fait légèrement
+    varier la charge nodale par thread.}
+    \label{tab:weak_configurations}
+\end{table}
+
+À charge $W$ par thread, l'efficacité faible est
+$E_f(p)=100T(1,W)/T(p,pW)$.
+L'idéal correspond à un temps constant.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_weak_scaling/weak_scaling_snapshots.pdf}
+    \caption{Scalabilité faible OpenMP des snapshots.}
+    \label{fig:weak_snapshots}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_weak_scaling/weak_scaling_sismograms.pdf}
+    \caption{Scalabilité faible OpenMP des sismogrammes.}
+    \label{fig:weak_sismograms}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{llrrr}
+        \toprule
+        Données & Mode & $T(1)$ (s) & $T(6)$ (s) & $E_f(6)$ (\%) \\
+        \midrule
+        Snapshots & Ad hoc & 4,780 & 4,407 & 108,46 \\
+                  & In situ & 4,604 & 3,872 & 118,90 \\
+        Sismogrammes & Ad hoc & 4,665 & 3,928 & 118,76 \\
+                     & In situ & 4,599 & 3,868 & 118,91 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Efficacité faible du workflow à six threads.}
+    \label{tab:weak_results}
+\end{table}
+
+Les figures~\ref{fig:weak_snapshots} et~\ref{fig:weak_sismograms}
+montrent que le temps de calcul reste stable et diminue entre
+un et six threads. Les efficacités supérieures à 100~\%
+peuvent résulter de la variation de la charge nodale
+par thread (environ $-3,2$~\%), des caches et du comportement
+du processeur. Nous n'avons pas mesuré séparément ces
+contributions. L'efficacité du workflow des snapshots ad
+hoc reste inférieure à celle de l'in situ du fait des
+sorties dont le volume augmente avec la taille. La portée
+de ces résultats est limitée à six cœurs sur une machine
+à mémoire partagée.
+
+\subsection{Effet du raffinement spatial et de la condition CFL}
+
+Pour extrapoler les coûts à un maillage plus fin, il faut
+également tenir compte du nombre de pas de temps.
+Pour un domaine physique fixe et un ordre spectral constant,
+le nombre de nœuds est $N_g=(PN+1)^3=\mathcal{O}(N^3)$.
+Le volume d'un champ évolue donc en $\mathcal{O}(N^3)$.
+
+Le schéma temporel explicite est contraint par la stabilité CFL.
+Dans notre maillage d'ordre 2, le critère du solveur est
+\[
+    \Delta t_{\mathrm{CFL}}
+    =\frac{0,5h_{\min}}{1,73c_{\max}},
+\]
+avec $h_{\min}=2000/(2N)$~m et $c_{\max}=1500$~m/s.
+Nous choisissons $\Delta t(N)=0,1/N$~s, sous la limite
+calculée, et conservons la durée physique de 1,5~s.
+Le nombre de pas $n_t\simeq T/\Delta t$ croît en
+$\mathcal{O}(N)$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp2_scalability/cfl_scaling.pdf}
+    \caption{Évolution du pas de temps utilisé, de la limite
+    CFL du code et du nombre de pas.}
+    \label{fig:cfl_scaling}
+\end{figure}
+
+Le travail du solveur par pas est en première approximation
+proportionnel au nombre de nœuds à ordre fixé. Le travail
+total est donc en $\mathcal{O}(N^3)$ à nombre de pas fixe et
+en $\mathcal{O}(N^4)$ à durée physique fixe avec adaptation
+du pas de temps. Ces lois concernent le travail algorithmique.
+Leur traduction en temps suppose un débit de traitement constant.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\linewidth]{tp2_scalability/computational_scaling.pdf}
+    \caption{Temps de calcul mesurés et modèles de puissance
+    ancrés sur L. Les points sont les médianes avec min--max.}
+    \label{fig:computational_scaling}
+\end{figure}
+
+Une régression linéaire en échelle logarithmique sur les
+sept médianes donne les exposants du tableau~\ref{tab:exponents}.
+La série de référence à pas fixe inclut les récepteurs,
+tandis que celle à pas adapté isole les snapshots.
+L'interprétation porte donc sur la croissance dans chacune
+des séries.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lrrr}
+        \toprule
+        Grandeur et politique & Théorie & Exposant mesuré & $R^2$ \\
+        \midrule
+        Calcul, pas de temps fixe & 3 & 1,946 & 0,97806 \\
+        Calcul, pas adapté & 4 & 3,387 & 0,98547 \\
+        Volume d'un champ & 3 & 2,967 & 0,99999 \\
+        Volume total, tous les 20 pas & 4 & 3,882 & 0,99996 \\
+        Volume total, toutes les 20 ms & 3 & 2,967 & 0,99999 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Exposants ajustés et coefficients de détermination
+    en échelle logarithmique.}
+    \label{tab:exponents}
+\end{table}
+
+Les exposants de temps inférieurs aux valeurs théoriques
+peuvent notamment provenir de l'amortissement des coûts
+fixes et d'une meilleure occupation des unités de calcul GPU
+avec les grands maillages. Ils caractérisent cette plage
+de tailles et cette architecture.
+
+\subsection{Influence de la fréquence de sauvegarde}
+
+Nous comparons deux politiques de sortie avec le pas de
+temps affiné.
+Lorsque l'intervalle reste fixé à $k=20$ pas,
+$n_s\simeq n_t/k$ croît en $\mathcal{O}(N)$ et le volume
+total en $\mathcal{O}(N^4)$. Avec une période physique
+fixée à 20~ms, $n_s\simeq T/0,02$ reste constant,
+et le volume total croît en $\mathcal{O}(N^3)$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\linewidth]{tp2_scalability/output_frequency.pdf}
+    \caption{Volumes mesurés et modèle pour les deux
+    politiques de sauvegarde, maillage compris.}
+    \label{fig:output_frequency}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrrr}
+        \toprule
+        & & \multicolumn{2}{c}{Tous les 20 pas}
+            & \multicolumn{2}{c}{Toutes les 20 ms} \\
+        Cas & Pas & Snapshots & Volume (Mo) & Snapshots & Volume (Mo) \\
+        \midrule
+        S & 300 & 15 & 4,962 & 75 & 21,503 \\
+        M & 900 & 45 & 340,140 & 75 & 552,727 \\
+        L & 1800 & 90 & 5207,078 & 75 & 4367,227 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Mesures des sorties avec pas de temps adapté.}
+    \label{tab:output_frequency}
+\end{table}
+
+Les résultats proviennent de 70 simulations CUDA avec
+snapshots synchronisés (7 tailles, 2 politiques, 5 répétitions).
+Les exposants mesurés 3,882 et 2,967 concordent avec les
+tendances théoriques. Les écarts aux exposants entiers sont
+compatibles avec le nombre exact de nœuds $(2N+1)^3$,
+le maillage sauvegardé et l'arrondi du nombre de sorties.
+
+\subsection{Extrapolation à 19 milliards de nœuds}
+
+Nous conservons un ordre spectral 2, un domaine physique
+identique et une durée de 1,5~s. Le maillage cubique
+équivalent à $N_g=19\,10^9$ nœuds correspond à
+$N=(\sqrt[3]{N_g}-1)/2\simeq1333,7$.
+Le pas de temps extrapolé est $7,50\,10^{-5}$~s,
+soit 20\,005 pas. La période physique de 20~ms est
+modélisée par 75 sorties, en supposant une cadence
+physique idéale.
+
+Pour estimer les temps, nous utilisons les débits médians
+issus des expériences sur L. Le débit du solveur est
+$D_c=N_{g,L}n_{t,L}/T_{c,L}$, proche de 3,85 à
+4,00 milliards de nœuds-pas par seconde. Les débits
+de persistance du maillage et des champs sont proches
+de 97 et 107~Mo/s. Le modèle est
+\[
+    T_c^{\mathrm{est}}=\frac{N_gn_t}{D_c},\qquad
+    T_e^{\mathrm{est}}=\frac{V_{\mathrm{maillage}}}{D_m}
+                        +\frac{V_{\mathrm{champs}}}{D_p}.
+\]
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lrrrr}
+        \toprule
+        Politique & Snapshots & Volume (To) & Calcul (h) & Persistance (h) \\
+        \midrule
+        Tous les 20 pas & 1001 & 76,304 & 27,41 & 197,42 \\
+        Toutes les 20 ms & 75 & 5,928 & 26,40 & 15,38 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Extrapolation conditionnelle aux débits de L,
+    maillage de 228~Go compris.}
+    \label{tab:large_extrapolation}
+\end{table}
+
+Le volume de sorties est environ 12,9 fois plus élevé avec
+une cadence fixée en nombre de pas. Les estimations de temps
+sont des ordres de grandeur à débits constants. Une telle
+simulation dépasse la mémoire du GPU utilisé. Les contraintes
+de mémoire et les communications distribuées ne sont pas
+modélisées. Le modèle met surtout en évidence l'influence
+de la cadence et de la bande passante du stockage.
+
+\section{Visualisation in situ}
+
+\subsection{Rendu et formats PPM}
+
+L'analyse des coupes montre l'intérêt de ne conserver qu'une
+partie du domaine. Lorsque le résultat recherché est une image,
+la génération directe pendant la simulation permet également
+d'éviter la sauvegarde des pressions intermédiaires.
+Nous extrayons la coupe sur l'hôte et rééchantillonnons
+la grille cartésienne par interpolation bilinéaire sur
+$512\times512$ pixels. Une résolution fixe facilite la
+comparaison des formats et des coûts entre maillages.
+
+Une palette divergente, du bleu au rouge en passant par le blanc,
+est centrée sur zéro. Chaque image utilise une normalisation locale par
+$A=\max|p|$, soit $u=(p/A+1)/2$ pour un champ non nul.
+Cette normalisation fait apparaître la structure du champ
+même lorsque l'amplitude décroît. Elle limite cependant
+la comparaison quantitative entre images successives,
+puisqu'une couleur identique peut représenter deux
+amplitudes différentes.
+
+Les formats PPM P3 et P6 encodent les mêmes composantes
+RGB, en texte pour P3 et en octets pour P6.
+Une image P6 occupe 786\,447 octets avec son en-tête,
+soit 58,984~Mo pour 75 images. P3 dépend du nombre de
+caractères de chaque composante.
+
+Cinq répétitions pour S, M et L comparent une simulation
+sans sortie et les deux formats (45 essais). La production
+inclut l'extraction, le rendu et l'écriture jusqu'à
+fermeture, sans fsync.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_ppm_formats/ppm_formats.pdf}
+    \caption{Volumes, temps de production et surcoûts
+    des deux formats PPM.}
+    \label{fig:ppm_formats}
+\end{figure}
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{crrrrrr}
+        \toprule
+        & \multicolumn{2}{c}{Volume (Mo)} &
+          \multicolumn{2}{c}{Production (s)} &
+          \multicolumn{2}{c}{Surcoût (\%)} \\
+        Cas & P3 & P6 & P3 & P6 & P3 & P6 \\
+        \midrule
+        S & 235,863 & 58,984 & 2,938 & 1,093 & 1441,01 & 531,28 \\
+        M & 235,380 & 58,984 & 3,073 & 1,306 & 508,93 & 214,91 \\
+        L & 235,360 & 58,984 & 3,481 & 1,728 & 68,92 & 34,51 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Médianes de production et surcoûts appariés
+    par rapport à la simulation sans sortie.}
+    \label{tab:ppm_formats}
+\end{table}
+
+La figure~\ref{fig:ppm_formats} montre que P6 réduit le volume
+d'un facteur proche de quatre
+et divise par deux le temps de production sur L.
+Le surcoût relatif est très élevé pour S, car la
+simulation seule est rapide. Sur L, la production P6
+ajoute 34,51~\% au temps de la simulation sans sortie
+(intervalle [34,19~; 36,12]~\%). P6 est donc retenu
+pour la comparaison des workflows.
+
+\subsection{Comparaison des workflows de génération des images}
+
+Les deux workflows produisent 75 images P6 du plan
+$xy$ à $z=1000$~m avec la même fonction de rendu.
+En ad hoc, les coupes binaires sont sauvegardées,
+relues, puis rendues après la simulation.
+En in situ, les images sont directement générées.
+Les 30 essais (S/M/L, deux modes, cinq répétitions)
+utilisent fsync pour les données intermédiaires et
+les images.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_ppm_workflows/ppm_workflow_times.pdf}
+    \caption{Durées globales et gains appariés du workflow P6.}
+    \label{fig:ppm_workflow_times}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_ppm_workflows/ppm_workflow_volumes.pdf}
+    \caption{Volume des images et des coupes intermédiaires.}
+    \label{fig:ppm_workflow_volumes}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{crrrr}
+        \toprule
+        Cas & Ad hoc (s) & In situ (s) &
+        Gain [min--max] (\%) & Volume économisé (\%) \\
+        \midrule
+        S & 1,700 & 1,489 & 12,14 [10,12 ; 14,80] & 0,88 \\
+        M & 2,367 & 2,133 & 11,13 [5,00 ; 16,49] & 7,19 \\
+        L & 7,558 & 7,056 & 6,61 [5,22 ; 10,22] & 23,50 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Temps, gains temporels appariés et réduction
+    du volume total écrit.}
+    \label{tab:ppm_workflows}
+\end{table}
+
+Sur L, l'écriture des coupes intermédiaires nécessite
+environ 0,515~s avec fsync et leur relecture 0,024~s.
+Le rendu proprement dit reste d'environ 0,70~s dans
+les deux approches. Le gain in situ provient principalement
+de la suppression des E/S intermédiaires et du lancement
+du programme de rendu. Le volume passe de 77,105
+à 58,984~Mo.
+
+La comparaison des pixels aux mêmes instants donne des
+proportions médianes de pixels différents de 0,0547,
+0,2628 et 0,1884~\% sur S, M et L. L'écart maximal
+d'une composante RGB est de 1 sur 255 dans chaque
+configuration. Les images sont donc très proches,
+aux variations numériques et à la discrétisation
+des couleurs près.
+
+Il faut toutefois comparer ce volume à celui des
+coupes seules. Sur L, les 75 coupes occupent 18,121~Mo,
+soit moins que les images. Pour des analyses futures,
+les coupes conservent les pressions et permettent
+de modifier la palette, la résolution et la normalisation.
+Les images seules perdent cette flexibilité et la
+précision numérique des valeurs. La génération directe
+présente surtout un intérêt lorsque la visualisation
+est le résultat attendu ou qu'un suivi immédiat est utile.
+
+\section{Compression des données}
+
+La visualisation directe et les coupes réduisent l'information
+conservée. Pour permettre des analyses ultérieures sur l'ensemble
+du domaine, nous cherchons à réduire le volume des champs
+numériques par compression.
+Nous étudions le RLE sans perte, la quantification uniforme
+sur 8 et 16 bits et leur combinaison adaptative.
+Les calculs de simulation restent en float32.
+La préparation des sorties, la quantification et
+l'encodage sont réalisés sur l'hôte.
+
+\subsection{RLE et influence de la propagation}
+
+Le RLE remplace les répétitions consécutives par des
+couples (valeur, effectif). Pour $r$ séquences et des
+valeurs de $s$ octets, le fichier encodé occupe
+$8+r(s+4)$ octets. L'effectif est un entier de 32 bits
+et le nombre de séquences est stocké sur 64 bits.
+Le rapport $R_c=V_{\mathrm{brut}}/V_{\mathrm{encode}}$
+est favorable à la compression lorsqu'il dépasse 1.
+Le code compare les valeurs bit à bit, ce qui
+préserve exactement l'information encodée.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_compression/rle_evolution.pdf}
+    \caption{Rapport du volume sans RLE au volume avec RLE
+    au cours du temps, à précision identique.}
+    \label{fig:rle_evolution}
+\end{figure}
+
+Dans la figure~\ref{fig:rle_evolution}, les rapports de compression
+sont particulièrement élevés en début de simulation. Les nombreuses valeurs
+identiques, notamment dans les régions non perturbées,
+produisent de longues séquences. Leur raréfaction au
+cours de la propagation dégrade la compression.
+À la fin de la simulation, le ratio des pressions
+brutes approche 0,5, ce qui correspond à un couple
+de 8 octets pour presque chaque valeur de 4 octets.
+
+Sur l'ensemble des 75 champs, les ratios médians du RLE
+float32 sont 0,519, 0,614 et 0,687 pour S, M et L.
+Pour L, les champs encodés occupent 6,113~Go,
+contre 4,199~Go de pressions brutes. Cette option
+RLE n'écrit pas le maillage. Les ratios des champs
+excluent donc le maillage dans les deux cas.
+
+Le RLE dépend également de l'ordre de parcours
+des nœuds. Les résultats correspondent à l'ordre
+utilisé par le solveur. Un réordonnancement ou
+un encodage par différences pourrait modifier
+les longueurs des répétitions et ajouter des coûts.
+
+\subsection{RLE des sismogrammes}
+
+Le format RLE autonome des sismogrammes encode chaque
+signal séparément. Le pas de temps et le nombre
+d'échantillons permettent de reconstruire les instants.
+Nous distinguons donc le ratio des signaux du ratio
+des fichiers complets, qui inclut la suppression de
+la colonne temporelle explicite.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrr}
+        \toprule
+        Cas & Brut (Ko) & RLE (Ko) & Ratio signaux & Ratio fichier \\
+        \midrule
+        S & 29,988 & 44,316 & 0,541 & 0,677 \\
+        M & 29,988 & 32,700 & 0,734 & 0,917 \\
+        L & 29,988 & 27,668 & 0,867 & 1,084 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Volumes et rapports de compression des sismogrammes.}
+    \label{tab:rle_sismograms}
+\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.92\linewidth]{tp3_compression/compression_sismograms.pdf}
+    \caption{Ratios des signaux et des fichiers complets,
+    et bilan temporel du RLE des sismogrammes.}
+    \label{fig:rle_sismograms}
+\end{figure}
+
+Les signaux seuls augmentent de volume avec le RLE
+dans les trois configurations. Le petit gain sur le
+fichier L (7,74~\%) provient du fait que les instants
+sont reconstruits. Les temps totaux médians bruts et
+RLE sur L sont 5,450 et 5,447~s. Le gain net lié à la
+compression des signaux est d'environ 71~$\mu$s,
+avec un intervalle allant de $-505$ à 942~$\mu$s.
+Il est faible et variable. Le surcoût total du
+workflow RLE par rapport à la simulation sans
+sortie de la campagne est de 7,14~\% sur L,
+contre 7,20~\% pour le sismogramme brut.
+
+\subsection{Quantification uniforme et combinaison adaptative}
+
+Les pressions sont projetées sur $2^b$ niveaux entiers
+non signés, avec $b=8$ ou $16$. Pour chaque snapshot,
+les bornes sont les extrema du champ courant.
+Pour $p_{\max}>p_{\min}$,
+\[
+    q_i=\operatorname{round}
+      \left((2^b-1)\frac{p_i-p_{\min}}{p_{\max}-p_{\min}}\right),
+    \qquad
+    \widehat p_i=p_{\min}+\frac{q_i}{2^b-1}(p_{\max}-p_{\min}).
+\]
+Un champ constant est reconstruit directement avec sa borne.
+En arithmétique exacte, l'erreur est bornée par la moitié
+du pas de quantification $(p_{\max}-p_{\min})/(2^b-1)$.
+
+Le fichier quantifié contient un en-tête de 10 octets
+(précision, encodage et deux bornes float32), suivi des
+codes directs ou de leur représentation RLE. Les tailles
+des champs sont donc
+\[
+    V_d=10+\frac{b}{8}N_g,\qquad
+    V_r=18+r\left(4+\frac{b}{8}\right).
+\]
+À grand $N_g$, la quantification seule réduit le volume
+des champs d'un facteur 4 ou 2. Le RLE adaptatif encode
+les codes et conserve la représentation la plus petite
+pour chaque instant. Les codes sont préservés exactement
+par le RLE. Le coût de tentative d'encodage demeure
+même lorsque les codes directs sont conservés.
+
+\subsection{Qualité des champs reconstruits}
+
+Une campagne indépendante produit les champs bruts
+et quantifiés aux mêmes instants de la même simulation.
+Elle comporte six simulations (S/M/L, 8 et 16 bits)
+et 450 comparaisons. La dispersion décrit ici la
+variation temporelle sur 75 champs, sans répétition
+chronométrée supplémentaire.
+
+Pour $A=\max_i|p_i|$, nous utilisons
+\[
+    \mathrm{NRMSE}=
+       \frac{\sqrt{\sum_i(p_i-\widehat p_i)^2/N_g}}{A},
+    \qquad
+    E_{\max}=\frac{\max_i|p_i-\widehat p_i|}{A}.
+\]
+La normalisation par l'amplitude du champ évite la
+singularité d'une erreur relative point par point
+pour les pressions proches de zéro.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_quantization/quantization_field_errors.pdf}
+    \caption{Évolution des erreurs de reconstruction
+    en 8 et 16 bits.}
+    \label{fig:quantization_errors}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrr}
+        \toprule
+        Cas & Bits & NRMSE médiane [min--max] (\%) & Max. erreur (\%) \\
+        \midrule
+        S & 8 & 0,18190 [0,01731 ; 0,32246] & 0,39042 \\
+        S & 16 & 0,000730 [0,000040 ; 0,001154] & 0,001520 \\
+        M & 8 & 0,16562 [0,00494 ; 0,34137] & 0,38229 \\
+        M & 16 & 0,000656 [0,000114 ; 0,001184] & 0,001488 \\
+        L & 8 & 0,17057 [0,00331 ; 0,30944] & 0,38256 \\
+        L & 16 & 0,000660 [0,000107 ; 0,001169] & 0,001490 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Erreurs de reconstruction et dispersion temporelle.}
+    \label{tab:quantization_errors}
+\end{table}
+
+La figure~\ref{fig:quantization_errors} montre que les erreurs
+évoluent avec le temps. La NRMSE médiane reste inférieure à 0,2~\% en 8 bits
+et passe sous 0,001~\% en 16 bits. Pour L, le rapport
+entre les erreurs médianes est voisin de 258, en accord
+avec les 256 et 65\,536 niveaux disponibles.
+
+\subsection{Effet sur les analyses statistiques}
+
+La reconstruction préserve explicitement les bornes.
+Les écarts mesurés sur le minimum, le maximum et le
+maximum absolu sont donc nuls sur les 450 champs.
+Pour les moments, nous mesurons
+$E_\mu=|\mu-\widehat\mu|/A$ et
+$E_{\sigma^2}=|\sigma^2-\widehat\sigma^2|/A^2$.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_quantization/quantization_statistics.pdf}
+    \caption{Écarts normalisés de moyenne et de variance
+    des champs reconstruits.}
+    \label{fig:quantization_statistics}
+\end{figure}
+
+Sur L, les médianes de ces erreurs normalisées sont
+respectivement $0,038916$~\% et $0,00035973$~\% en 8 bits,
+contre $0,00010743$~\% et $6,91\,10^{-8}$~\% en 16 bits.
+Les erreurs de moments sont faibles, mais cette normalisation
+ne garantit pas un faible écart relatif à une moyenne ou
+une variance proche de zéro.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_quantization/quantization_histograms.pdf}
+    \caption{Distances en variation totale des histogrammes
+    sur des classes communes aux champs originaux et reconstruits.}
+    \label{fig:quantization_histograms}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrr}
+        \toprule
+        & \multicolumn{2}{c}{TV, 8 bits (\%)}
+        & \multicolumn{2}{c}{TV, 16 bits (\%)} \\
+        Cas & Médiane & Maximum & Médiane & Maximum \\
+        \midrule
+        S & 0,818 & 99,843 & 0,000000 & 0,026117 \\
+        M & 0,779 & 99,597 & 0,002597 & 0,023426 \\
+        L & 0,461 & 99,919 & 0,002122 & 0,011409 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Distances en variation totale entre distributions,
+    agrégées sur les 75 instants de chaque simulation.}
+    \label{tab:quantization_histograms}
+\end{table}
+
+La figure~\ref{fig:quantization_histograms} montre la sensibilité
+des distributions à la quantification. Les histogrammes sont recalculés avec la règle de Rice
+et des bornes et classes communes pour la trajectoire
+brute et les champs reconstruits. Malgré une faible
+NRMSE à 8 bits, des déplacements de valeurs entre classes
+peuvent affecter une fraction très importante des nœuds.
+La forte concentration autour de zéro et le nombre limité
+de niveaux de quantification expliquent la sensibilité de
+cette analyse. Les maxima de TV dépassent 99~\% en 8 bits,
+contre moins de 0,027~\% en 16 bits.
+La précision de reconstruction nécessaire dépend donc
+de l'analyse scientifique : 8 bits préserve bien les
+extrema et les moments normalisés étudiés, mais peut
+dégrader fortement la distribution. Pour les histogrammes
+utilisés ici, 16 bits est préférable.
+
+Les évaluations de reconstruction portent sur le format
+quantifié, dont le lecteur Python accepte également
+l'encodage RLE des codes entiers. Le lecteur de snapshots
+et de sismogrammes du workflow courant traite les sorties
+binaires brutes. Le RLE autonome float32 et celui des
+sismogrammes ne disposent pas de lecteur de fichiers
+intégré à ce workflow.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lr}
+        \toprule
+        Valeur & L, 8 bits \\
+        \midrule
+        Instant du maximum de TV (s) & 0,201 \\
+        NRMSE à cet instant (\%) & 0,08583 \\
+        Distance TV (\%) & 99,91915 \\
+        Borne minimale du champ & -8,16475 \\
+        Borne maximale du champ & 0,15619 \\
+        Pas de quantification $\Delta_q$ & 0,0326311 \\
+        Largeur des classes & 0,0058147 \\
+        Classe contenant zéro & $[-0,000923\,;\,0,004891[$ \\
+        Code entier obtenu pour une pression nulle & 250 \\
+        Pression nulle reconstruite par la formule & -0,00696801 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Instant de TV maximale pour la configuration L
+    en 8 bits. Les bornes, la TV et la NRMSE proviennent
+    de la mesure. La largeur de classe, le pas et l'image
+    de zéro sont déduits des paramètres enregistrés.}
+    \label{tab:quantization_zero}
+\end{table}
+
+Le tableau~\ref{tab:quantization_zero} permet d'interpréter
+le cas extrême de L. À 0,201~s, le pas de quantification
+est 5,61 fois plus large qu'une classe de l'histogramme.
+Une pression initialement nulle serait reconstruite à
+$-0,006968$, en dehors de la classe contenant zéro.
+Ce changement de classe fournit une explication plausible
+à la forte variation de distribution, compte tenu de la
+concentration des pressions autour de zéro.
+Le nombre exact de valeurs nulles ainsi déplacées n'a
+pas été mesuré.
+
+La TV atteint 99,919~\% à cet instant, alors que la NRMSE
+vaut seulement 0,08583~\%. La TV médiane sur les 75 instants
+est de 0,461~\%. Une faible erreur nodale peut donc produire
+une importante redistribution des effectifs lorsque les
+classes sont étroites. Le maximum de TV révèle une
+vulnérabilité ponctuelle que la médiane seule masquerait.
+La précision doit être choisie en fonction de la grandeur
+analysée et de la résolution statistique recherchée.
+
+\subsection{Compromis volume, coût de compression et temps total}
+
+La campagne de performance comporte 165 simulations
+(S/M/L, neuf configurations de sauvegarde de champ
+dont la référence sans sortie, deux configurations
+de sismogrammes, cinq répétitions). Les écritures
+sont mesurées jusqu'à fermeture, sans fsync.
+Les validations de qualité précédentes en sont exclues.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_compression/compression_pressure_ratio.pdf}
+    \caption{Ratios des champs de pression par rapport
+    au float32, en 8 et 16 bits avec ou sans RLE.}
+    \label{fig:compression_ratio}
+\end{figure}
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lrrr}
+        \toprule
+        Format & S & M & L \\
+        \midrule
+        Float32 + RLE & 0,519 & 0,614 & 0,687 \\
+        8 bits & 4,00 & 4,00 & 4,00 \\
+        8 bits + RLE & 1,51 & 1,97 & 2,22 \\
+        8 bits + RLE adaptatif & 5,47 & 5,56 & 5,65 \\
+        16 bits & 2,00 & 2,00 & 2,00 \\
+        16 bits + RLE & 1,09 & 1,20 & 1,21 \\
+        16 bits + RLE adaptatif & 2,68 & 2,79 & 2,81 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Ratios médians des champs de pression,
+    hors maillage, par rapport aux pressions float32.}
+    \label{tab:compression_ratio}
+\end{table}
+
+Le RLE systématique dégrade le ratio obtenu par
+quantification seule. Le choix adaptatif améliore
+les ratios sur toutes les tailles. Pour L, il atteint
+5,65 en 8 bits et 2,81 en 16 bits.
+
+Le gain net de compression calculé par paire est défini
+par les économies d'écriture des champs, hors maillage,
+diminuées des coûts de préparation, de quantification
+et d'encodage.
+\[
+    G_{\mathrm{net}}=
+    T_{e,\mathrm{brut}}-T_{e,\mathrm{compresse}}
+      -T_{\mathrm{prep}}-T_q-T_{\mathrm{RLE}}.
+\]
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_compression/compression_net_saved_s.pdf}
+    \caption{Gain net sur les sorties, avec dispersion min--max.}
+    \label{fig:compression_net}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_compression/compression_overhead_pct.pdf}
+    \caption{Surcoûts totaux par rapport à la simulation
+    sans sortie.}
+    \label{fig:compression_overhead}
+\end{figure}
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabular}{lrrr}
+        \toprule
+        Format & Volume (Go) & Temps [min--max] (s) & Surcoût (\%) \\
+        \midrule
+        Sans sortie & 0 & 5,084 [5,082 ; 5,114] & 0 \\
+        Brut & 4,367 & 46,439 [46,363 ; 46,478] & 812,76 \\
+        Brut + RLE$^*$ & 6,113 & 74,520 [74,368 ; 74,779] & 1364,13 \\
+        8 bits & 1,218 & 20,259 [20,202 ; 20,413] & 297,70 \\
+        8 bits + RLE & 2,055 & 34,494 [34,406 ; 34,589] & 577,60 \\
+        8 bits adaptatif & 0,911 & 19,908 [19,859 ; 19,948] & 291,55 \\
+        16 bits & 2,268 & 29,616 [29,550 ; 29,762] & 481,94 \\
+        16 bits + RLE & 3,631 & 51,971 [51,925 ; 52,319] & 921,86 \\
+        16 bits adaptatif & 1,664 & 27,746 [27,726 ; 27,900] & 445,53 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Comparaison des stratégies sur L (médianes).
+    Volumes avec maillage, sauf le RLE float32 ($^*$).
+    Surcoûts appariés par rapport à la référence sans sortie.}
+    \label{tab:compression_tradeoff}
+\end{table}
+
+Les figures~\ref{fig:compression_net} et~\ref{fig:compression_overhead}
+confrontent les économies d'écriture au coût des traitements.
+Sur L, 8 bits adaptatif réduit le volume total d'environ
+79~\% et la durée de simulation d'environ 57~\% par
+rapport aux sorties brutes. Son gain net hors maillage
+est de 26,601~s. La stratégie 16 bits adaptative atteint
+un gain net de 18,774~s et conserve 1,664~Go, soit
+une réduction d'environ 62~\% du volume total.
+Pour le RLE float32, le gain net médian hors maillage
+est négatif ($-29,643$~s). Le coût d'encodage et
+l'augmentation du volume dépassent les économies possibles.
+Le RLE sans sélection adaptative est donc peu rentable
+pour les champs étudiés. Les résultats de qualité favorisent
+16 bits pour les analyses de distribution et 8 bits pour
+des usages tolérant davantage de perte.
+
+\section{Carte du maximum temporel de pression}
+
+\subsection{Calcul et coût mémoire}
+
+Des maxima peuvent être manqués entre deux snapshots. Nous
+étudions maintenant cet effet à l'échelle de chaque nœud.
+Pour chaque nœud, nous cherchons l'amplitude maximale
+atteinte pendant la simulation,
+\[
+    A_i=\max_{0\le j<n_t}|p_i(t_j)|.
+\]
+Cette carte localise les régions ayant atteint les plus
+fortes sollicitations de pression. Le calcul en flux
+actualise $A_i\gets\max(A_i,|p_i|)$ après chaque pas
+par une boucle parallèle sur GPU.
+
+La carte supplémentaire occupe $4N_g$ octets en VRAM,
+indépendamment du nombre de pas. Le transfert final utilise
+un buffer hôte de même taille. Pour S, M et L, les
+cartes occupent 0,276, 7,086 et 55,990~Mo. Maillage compris,
+les volumes sauvegardés sont 1,103, 28,345 et 223,960~Mo,
+soit 19,5 fois moins que les 75 snapshots de référence.
+Une reconstruction exacte en ad hoc nécessiterait de
+conserver les 1499 champs, soit environ 83,93~Go hors
+maillage pour L.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.79\linewidth]{tp3_peak_pressure/peak_memory.pdf}
+    \caption{Mémoire de la carte et volume des champs
+    nécessaires à une estimation sur 75 snapshots,
+    hors maillage.}
+    \label{fig:peak_memory}
+\end{figure}
+
+\subsection{Surcoût du traitement}
+
+Cinq paires par taille comparent la simulation sans sortie
+à la production de la carte seule (30 essais).
+L'écriture finale inclut le maillage et s'arrête à la
+fermeture des fichiers, sans fsync.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrrr}
+        \toprule
+        Cas & Mise à jour (s) & Copie finale (s) &
+        Écriture + maillage (s) & Surcoût (\%) \\
+        \midrule
+        S & 0,0088 & 0,00012 & 0,0259 & 19,10 \\
+        M & 0,0347 & 0,00151 & 0,2910 & 60,19 \\
+        L & 0,6602 & 0,00665 & 2,2245 & 56,23 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Coûts médians cumulés et surcoûts appariés
+    par rapport à une exécution sans sortie.}
+    \label{tab:peak_costs}
+\end{table}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.79\linewidth]{tp3_peak_pressure/peak_overhead.pdf}
+    \caption{Surcoûts de la carte maximale, médiane et min--max.}
+    \label{fig:peak_overhead}
+\end{figure}
+
+Sur L, les 1499 mises à jour nécessitent 0,66~s,
+contre 6,65~ms pour la copie finale et 2,22~s pour
+l'écriture. Le coût dominant vient donc de la sauvegarde
+finale avec le maillage (environ 1,72~s pour les coordonnées).
+Le temps de simulation passe de 5,088 à 7,950~s,
+soit 56,23~\% de surcoût médian apparié, avec dispersion
+[55,94~; 56,44]~\%.
+
+\subsection{Précision face aux snapshots espacés}
+
+Trois simulations de validation distinctes calculent la
+carte in situ et sauvegardent également des champs de la
+même trajectoire. S et M écrivent chaque pas, tandis que
+L écrit tous les cinq pas pour limiter le stockage.
+Cette validation permet de sous-échantillonner les données
+sans introduire les différences de simulations indépendantes.
+Elle porte le total de la campagne à 33 exécutions.
+
+Pour une carte reconstruite à partir des snapshots
+espacés de $k$ pas, $\widehat A_i^{(k)}=\max_{j\in I_k}|p_i(t_j)|$,
+on a $\widehat A_i^{(k)}\le A_i$.
+L'erreur est normalisée par l'amplitude maximale de la
+carte de référence sur l'ensemble du domaine 3D,
+\[
+    \mathrm{NRMSE}(k)=
+    \frac{\sqrt{\sum_i(A_i-\widehat A_i^{(k)})^2/N_g}}{\max_i A_i}.
+\]
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{tp3_peak_pressure/peak_map_L.pdf}
+    \caption{Carte maximale sur le plan $z=1000$~m pour L,
+    référence tous les pas, reconstruction $k=20$ et
+    amplitude manquée.}
+    \label{fig:peak_map}
+\end{figure}
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.83\linewidth]{tp3_peak_pressure/peak_accuracy.pdf}
+    \caption{Erreur sur la carte 3D en fonction de la cadence.
+    La référence $k=1$ reconstruite est disponible pour S et M.}
+    \label{fig:peak_accuracy}
+\end{figure}
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{crrr}
+        \toprule
+        Cas & NRMSE (\%) & Erreur absolue max. & Nœuds sous-estimés (\%) \\
+        \midrule
+        S & 0,06881 & 0,14823 & 94,97 \\
+        M & 0,05599 & 0,15976 & 95,06 \\
+        L & 0,02346 & 0,17010 & 95,00 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Erreurs mesurées pour la reconstruction à $k=20$.}
+    \label{tab:peak_accuracy}
+\end{table}
+
+La figure~\ref{fig:peak_map} localise les amplitudes manquées,
+et la figure~\ref{fig:peak_accuracy} quantifie l'erreur 3D.
+À $k=20$, les erreurs quadratiques normalisées sont
+inférieures à 0,07~\%, mais environ 95~\% des nœuds
+présentent une sous-estimation non nulle. Cette fraction
+indique la présence d'un écart indépendamment de son
+amplitude. Pour S et M, la lecture de tous les champs
+($k=1$) reproduit exactement la carte in situ.
+Pour L, aucune reconstruction à $k=1$ n'a été effectuée.
+Le calcul en flux permet donc d'obtenir une carte
+fidèle aux maxima de tous les pas avec un volume
+de sortie indépendant du temps simulé.
+
+La carte synthétise l'amplitude maximale, mais le signe,
+l'instant du maximum et l'historique temporel sont perdus.
+Son intérêt dépend de la grandeur recherchée.
+
+\section{Discussion et stratégie pour une simulation de grande taille}
+
+\subsection{Rentabilité et flexibilité}
+
+Les expériences montrent que l'intérêt du traitement in situ
+est déterminé par le coût des données évitées et celui des
+analyses ajoutées à la simulation. Sur L, le gain de temps
+médian apparié atteint 94,12~\% pour le workflow statistique
+des snapshots. Il est de 0,72~\% pour les sismogrammes, dont
+la sauvegarde intégrale reste peu coûteuse. Ces résultats
+conduisent à adapter la stratégie aux informations recherchées.
+
+Le calcul des extrema sur GPU illustre le rôle décisif
+de la localité des données. Pour d'autres traitements,
+comme l'histogramme CPU, le surcoût demeure important.
+De même, la visualisation introduit du travail de rendu,
+même si elle supprime les sorties numériques intermédiaires.
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabularx}{\linewidth}{l X X}
+        \toprule
+        Sortie & Information conservée & Limitation \\
+        \midrule
+        Snapshots bruts & Champs complets aux instants retenus &
+        Volumes et coûts d'E/S élevés \\
+        Statistiques & Amplitudes et moments & Perte de la structure spatiale \\
+        Histogrammes & Distribution discrétisée & Classes fixées à l'avance \\
+        Coupes & Pressions sur un plan & Perte hors du plan \\
+        Images & Représentation visuelle & Perte des valeurs précises \\
+        Quantification & Champs à précision réduite & Erreur de reconstruction \\
+        Carte maximale & Maximum à chaque nœud & Perte de l'historique temporel \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Information conservée par les stratégies étudiées.}
+    \label{tab:compromis}
+\end{table}
+
+Les traitements en flux imposent des choix avant la
+simulation, mais donnent accès à des événements qui
+pourraient être perdus entre deux sorties. En particulier,
+la carte maximale utilise tous les pas sans stocker
+leurs champs. La quantification illustre un autre
+compromis : une faible NRMSE à 8 bits ne garantit pas
+la préservation des histogrammes. Une stratégie hybride
+doit donc tenir compte des analyses prévues, de la
+précision requise et de la possibilité de reprendre
+l'exploitation après la simulation.
+
+\begin{table}[htbp]
+    \centering
+    \small
+    \begin{tabularx}{\linewidth}{l r X}
+        \toprule
+        Sortie (cas L) & Volume (Mo) & Information conservée \\
+        \midrule
+        Champs float32 (75) & 4367,227 & Champ complet aux 75 instants \\
+        Statistiques des snapshots & 0,029 & Moments et extrema, 75 instants \\
+        Statistiques avec histogrammes & 0,542 & Moments, extrema, distributions \\
+        Coupes binaires & 18,121 & Pressions sur le plan, 75 instants \\
+        Images P6 & 58,984 & 75 images RGB \\
+        Quantification 8 bits adaptative & 910,769 & Champs quantifiés, 75 instants \\
+        Quantification 16 bits adaptative & 1664,042 & Champs quantifiés, 75 instants \\
+        Carte maximale & 223,960 & Maximum nodal, 1499 pas \\
+        \bottomrule
+    \end{tabularx}
+    \caption{Volumes médians des stratégies de conservation du
+    champ de pression sur L. Maillage compris lorsqu'il est
+    produit, JSON compris pour les statistiques. Les lignes
+    proviennent de campagnes distinctes et correspondent à
+    des informations scientifiques différentes.}
+    \label{tab:volume_synthese}
+\end{table}
+
+Pour L, les 75 coupes du plan choisi représentent seulement
+18,121~Mo et permettent une étude temporelle des pressions. La reconstruction ultérieure
+d'une autre coupe exige toutefois d'avoir conservé les
+champs volumiques. La quantification adaptative à 16 bits
+réduit leur volume d'environ 62~\% tout en préservant mieux
+les distributions mesurées que le format 8 bits. Le volume
+acceptable dépend donc des observables recherchées et du
+coût d'une éventuelle nouvelle simulation.
+
+\subsection{Facilité d'utilisation et maintenance}
+
+Les deux modes utilisent le même solveur et les mêmes
+paramètres physiques. Le mode, la cadence, les positions de
+coupe et les options de compression sont configurables
+avant le lancement. En ad hoc, une analyse Python peut
+être modifiée et relancée sur les champs conservés sans
+recompiler le solveur. En in situ, les informations à
+conserver doivent être définies en amont.
+
+L'intégration d'un nouveau calcul in situ implique une
+recompilation et une validation sur CPU et GPU, notamment
+pour la gestion de la mémoire, les synchronisations et les
+réductions parallèles. Les deux modes partagent la maintenance
+des formats binaires et de leurs lecteurs. Cette comparaison
+reste qualitative, l'effort de développement et de
+maintenance n'ayant pas été mesuré.
+
+\subsection{Proposition pour 19 milliards de nœuds}
+
+Le modèle de la section~\ref{sec:scaling} estime
+76,304~To pour les sorties tous les 20 pas, contre
+5,928~To toutes les 20~ms. Nous proposons les choix
+suivants pour maîtriser cette croissance.
+
+\begin{itemize}
+    \item Calculer les extrema, la moyenne et la variance
+    directement sur GPU, éventuellement à chaque pas
+    pour suivre les phénomènes transitoires.
+    Pour les histogrammes, une réduction parallèle
+    adaptée au GPU est une perspective d'amélioration.
+    \item Conserver les sismogrammes complets. Leur faible
+    volume justifie leur stockage pour permettre de
+    nouvelles analyses temporelles et fréquentielles.
+    \item Sélectionner des coupes aux positions
+    scientifiquement pertinentes, en conservant les
+    valeurs numériques. Réserver les images à la
+    visualisation directe.
+    \item Compresser les champs complets sélectionnés
+    de préférence en 16 bits, avec RLE adaptatif lorsque
+    celui-ci réduit le volume. Choisir la cadence de
+    ces sorties en temps physique.
+    \item Calculer en flux une carte maximale si l'étude
+    l'exige. Elle occuperait 76~Go supplémentaires en
+    mémoire distribuée et 304~Go en sortie avec maillage,
+    indépendamment du nombre de pas.
+\end{itemize}
+
+\begin{table}[htbp]
+    \centering
+    \begin{tabular}{lrr}
+        \toprule
+        Représentation & Champ (Go) & 75 champs + maillage (To) \\
+        \midrule
+        Float32 & 76 & 5,928 \\
+        Quantification 16 bits & 38 & 3,078 \\
+        Quantification 8 bits & 19 & 1,653 \\
+        \bottomrule
+    \end{tabular}
+    \caption{Volumes théoriques à 19 milliards de nœuds,
+    avec 228~Go de maillage et des en-têtes négligeables.}
+    \label{tab:large_compression}
+\end{table}
+
+Le gain supplémentaire du RLE dépendrait de la compressibilité
+des champs réels. Nous ne supposons donc pas que le ratio
+mesuré sur L serait maintenu à cette échelle.
+
+\subsection{Limites expérimentales}
+
+Les résultats reposent sur un seul GPU, un montage NFS
+et des expériences OpenMP limitées à six cœurs.
+Les lectures potentiellement à chaud, les migrations
+UVM implicites et les propriétés du stockage affectent
+les temps observés. Notre comparaison CPU/GPU des
+extrema oppose une version CPU séquentielle à une
+réduction GPU parallèle. L'histogramme et la génération
+des images restent des traitements sur l'hôte.
+
+Les résultats dépendent des implémentations étudiées. La
+comparaison des formats et workflows d'images utilise
+un rendu sur CPU dans les deux cas. Un rendu entièrement
+sur GPU n'a pas été mesuré. Les écarts numériques
+entre simulations indépendantes et la faible connaissance
+de l'occupation maximale de la VRAM doivent être
+pris en compte.
+
+À 19 milliards de nœuds, une exécution réaliste
+nécessiterait des ressources distribuées et une gestion
+des données adaptée. Les communications, les réductions
+globales, la distribution du maillage et la bande
+passante d'un système parallèle resteront à évaluer.
+
+\subsection*{Utilisation de l'assistance IA}
+
+IA a été utilisée au cours de ce projet pour nous aider à comprendre Kokkos, que nous découvrions, ainsi que pour nous accompagner dans l’écriture des scripts. Concernant le rapport, son utilisation s’est limitée à la relecture et à la correction du contenu que nous avons rédigé.
+
+\section{Conclusion}
+
+Notre étude montre que le traitement in situ présente
+un intérêt majeur lorsque la production des données
+devient un goulot d'étranglement et que les analyses
+peuvent être réalisées en flux. Sur L, les E/S
+représentent environ 90~\% du workflow ad hoc
+de référence, et le traitement in situ des snapshots
+réduit le temps de la comparaison dédiée de 94,12~\%.
+Pour les sismogrammes, les gains faibles justifient
+la conservation des signaux complets.
+
+La localité des calculs sur GPU, l'extraction de coupes,
+la compression adaptative et les cartes calculées à
+chaque pas apportent des possibilités complémentaires.
+Leurs bénéfices doivent être confrontés au surcoût
+de traitement et à la perte d'information. Les résultats
+de quantification montrent notamment que la précision
+nécessaire dépend des grandeurs scientifiques étudiées.
+
+À grande échelle, une stratégie hybride combinant
+analyses in situ, sorties sélectionnées en temps
+physique et compression à précision adaptée permettrait
+de réduire les entrées/sorties tout en préservant
+l'information nécessaire. L'étude de cette stratégie
+sur plusieurs GPU et sur un système de fichiers
+parallèle constitue une perspective du projet.
+
+\end{document}
