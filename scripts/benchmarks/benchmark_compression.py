@@ -256,7 +256,7 @@ def plot_results(summary, series, figures):
         for ax in fig.axes:
             ax.grid(alpha=.22)
             ax.legend(frameon=False, fontsize=9)
-        fig.savefig(figures / f"{filename}.svg")
+        fig.savefig(figures / f"{filename}.pdf")
         plt.close(fig)
 
     for metric, title, ylabel, neutral in (

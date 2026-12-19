@@ -192,12 +192,12 @@ def plot_results(summary, figures, rendered_count, plt):
         fig, ax = plt.subplots(figsize=(8, 4.5), layout="constrained")
         draw(ax, title, metric, "Volume (MB)" if name == "volume" else "Temps (s)",
              log=name == "volume")
-        fig.savefig(figures / f"slice_{name}.svg")
+        fig.savefig(figures / f"slice_{name}.pdf")
         plt.close(fig)
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
     draw(axes[0], "Relecture immédiate des données", "read_seconds")
     draw(axes[1], "Préparation et rendu SVG", "visualization_seconds")
-    fig.savefig(figures / "slice_postprocessing.svg")
+    fig.savefig(figures / "slice_postprocessing.pdf")
     plt.close(fig)
 
 

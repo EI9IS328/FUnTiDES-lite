@@ -124,7 +124,7 @@ def plot_results(rows, figures):
                     ax.legend(frameon=False, fontsize=9)
                 if i == len(metrics) - 1:
                     ax.set_xlabel("Temps simulé (s)")
-        fig.savefig(figures / f"quantization_{name}.svg")
+        fig.savefig(figures / f"quantization_{name}.pdf")
         plt.close(fig)
 
 

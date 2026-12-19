@@ -191,7 +191,7 @@ def plot_results(summary, figures):
     for ax, label in zip(axes, ("Temps total (s)", "Gain de temps en in-situ (%)")):
         decorate(ax, label)
         ax.legend(frameon=False)
-    fig.savefig(figures / "ppm_workflow_times.svg")
+    fig.savefig(figures / "ppm_workflow_times.pdf")
     plt.close(fig)
 
     fig, (ax, saved) = plt.subplots(1, 2, figsize=(10, 4), layout="constrained")
@@ -214,7 +214,7 @@ def plot_results(summary, figures):
     saved.set_title("Réduction du volume total écrit")
     saved.set_ylim(bottom=0)
     decorate(saved, "Volume économisé (%)")
-    fig.savefig(figures / "ppm_workflow_volumes.svg")
+    fig.savefig(figures / "ppm_workflow_volumes.pdf")
     plt.close(fig)
 
 

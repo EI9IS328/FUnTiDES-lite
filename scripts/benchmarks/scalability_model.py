@@ -249,7 +249,7 @@ def plot(config, results, summary, baseline, exponents, figures, plt):
         anchor = values[ns.index(large)]
         ax.plot(ns, [anchor * (n / large) ** power for n in ns],
                 "--", color=color, label="Modèle N³" if power == 3 else "Modèle N⁴")
-    save(fig, ax, "computational_scaling.svg")
+    save(fig, ax, "computational_scaling.pdf")
 
     fig, ax = panel("Volume écrit avec le maillage", "Volume (Mo)")
     for policy, color, marker, label in (
@@ -263,7 +263,7 @@ def plot(config, results, summary, baseline, exponents, figures, plt):
                    facecolors="none" if policy == "fixed_time" else color, edgecolors=color,
                    label=f"{label} · α = {slope:.2f}", zorder=3)
     ax.plot([], [], "--", color="#616D81", label="Modèle")
-    save(fig, ax, "output_frequency.svg")
+    save(fig, ax, "output_frequency.pdf")
 
     fig, axes = plt.subplots(1, 2, figsize=(11, 4.5), layout="constrained")
     rows = series["fixed_steps"]
@@ -285,7 +285,7 @@ def plot(config, results, summary, baseline, exponents, figures, plt):
         ax.margins(x=.08, y=.12)
         ax.set_ylim(bottom=0)
     fig.suptitle("Pas de temps et raffinement du maillage", fontsize=15, weight="bold")
-    fig.savefig(figures / "cfl_scaling.svg")
+    fig.savefig(figures / "cfl_scaling.pdf")
     plt.close(fig)
 
 

@@ -256,7 +256,7 @@ def plot_results(summary, output, config, plt):
         ax.grid(axis="y", alpha=.22)
 
     def save(fig, name):
-        fig.savefig(output / f"{name}.svg")
+        fig.savefig(output / f"{name}.pdf")
         plt.close(fig)
 
     for kind in kinds:
@@ -325,7 +325,7 @@ def plot_peak(dense, sparse, size, k, output, plt):
             linestyle="None",marker="o",label=f"Ad-hoc : un snapshot tous les {k} pas")
     ax.set(xlabel="Temps physique (s)",ylabel="Maximum spatial de |pression|",title=f"Évolution du pic — N={size}")
     ax.legend(); ax.grid(alpha=.25); fig.tight_layout()
-    fig.savefig(output/f"peak_evolution_n{size}.svg"); plt.close(fig)
+    fig.savefig(output/f"peak_evolution_n{size}.pdf"); plt.close(fig)
 
 
 def plot_precision(precision, output, plt):
@@ -348,7 +348,7 @@ def plot_precision(precision, output, plt):
         ax.grid(alpha=.25)
         ax.legend()
     fig.suptitle("Impact de la fréquence des snapshots sur la précision")
-    fig.savefig(output / "temporal_precision.svg")
+    fig.savefig(output / "temporal_precision.pdf")
     plt.close(fig)
 
 
@@ -467,10 +467,10 @@ def plot_extrema_comparison(summary, output, plt):
             ax.set_ylim(bottom=0)
         ax.grid(axis="y", alpha=.22)
         ax.legend(loc="center left" if name == "volume" else "best", frameon=False, handlelength=3)
-        fig.savefig(output / f"cpu_gpu_{name}.svg")
+        fig.savefig(output / f"cpu_gpu_{name}.pdf")
         plt.close(fig)
 
-    # Stack component medians. The independently timed total is in cpu_gpu_total.svg.
+    # Stack component medians. The independently timed total is in cpu_gpu_total.pdf.
     fig, axes = plt.subplots(1, 2, figsize=(12, 4.5), layout="constrained")
     for ax, backend, title, copy_metric, copy_label in (
         (axes[0], "cpu", "CPU séquentiel", "prepare_seconds", "Copie du champ vers le CPU"),
@@ -489,7 +489,7 @@ def plot_extrema_comparison(summary, output, plt):
         ax.grid(axis="y", alpha=.22)
         ax.legend(loc="upper center", bbox_to_anchor=(.5, -.18), ncol=2, frameon=False, fontsize=9)
     fig.suptitle("Extrema · calcul et transferts par simulation")
-    fig.savefig(output / "cpu_gpu_breakdown.svg")
+    fig.savefig(output / "cpu_gpu_breakdown.pdf")
     plt.close(fig)
 
 
