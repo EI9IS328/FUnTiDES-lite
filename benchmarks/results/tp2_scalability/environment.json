@@ -1,0 +1,51 @@
+{
+  "affinity_cpus": [
+    0
+  ],
+  "physical_cores": 1,
+  "cpu_model": "Intel(R) Core(TM) Ultra 9 285",
+  "machine": "kynes",
+  "system": "Linux-7.3.4+deb13-amd64-x86_64-with-glibc2.41",
+  "ram_bytes": 66844176384,
+  "available_threads": 1,
+  "gpu": "NVIDIA RTX 4000 Ada Generation, 20475 MiB, 615.71.10",
+  "OMP_NUM_THREADS": "1",
+  "CUDA_VISIBLE_DEVICES": "0",
+  "build": {
+    "CMAKE_BUILD_TYPE": "Release",
+    "CMAKE_CXX_COMPILER": "/usr/bin/c++",
+    "CMAKE_CXX_FLAGS": "",
+    "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG -march=native -mtune=native",
+    "ENABLE_CUDA": "ON",
+    "Kokkos_ENABLE_CUDA": "ON",
+    "Kokkos_ENABLE_OPENMP": "ON",
+    "USE_KOKKOS": "ON",
+    "USE_VECTOR": "OFF"
+  },
+  "execution_space": "Cuda",
+  "compiler_version": "c++ (Debian 14.2.0-19) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
+  "python": "3.13.5 (main, Aug 10 2026, 12:06:59) [GCC 14.2.0]",
+  "numpy": "2.2.4",
+  "matplotlib": "3.10.1+dfsg1",
+  "git_commit": "9e33245889f0054a7dd531f37235f07951aa2ea9",
+  "work_directory": "/net/travail/ybamouss/funtides/tp2_scalability-wwjeob0m",
+  "filesystem": "nfs unitytravail:/travail /autofs/unitytravail/travail",
+  "cache_policy": "Écritures synchronisées (fsync). Aucune relecture des pressions.",
+  "timing": "Chronomètres C++ de metrics.json, hors validation et figures.",
+  "quartiles": "Interpolation linéaire au rang (n - 1) × p à partir de zéro.",
+  "tp1_directory": "/autofs/unityaccount/cremi/ybamouss/tmp/FUnTiDES-lite/benchmarks/results/tp1",
+  "tp1_compute_median_seconds": {
+    "20": 0.25224006300000035,
+    "30": 0.3435336179999998,
+    "40": 0.5796827949999995,
+    "60": 1.335949086999999,
+    "80": 2.752375376999999,
+    "100": 4.533900699000006,
+    "120": 7.041695974000012
+  },
+  "dt_factor": 0.1,
+  "reference_size": "L",
+  "target_nodes": 19000000000,
+  "extrapolation": "Débits du cas L supposés constants, hors communications et limites mémoire.",
+  "filesystem_df": "Sys. de fichiers      Type blocs de 1K  Utilisé Disponible Uti% Monté sur\nunitytravail:/travail nfs    103809024 11740416   92068608  12% /autofs/unitytravail/travail"
+}

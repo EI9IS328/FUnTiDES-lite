@@ -1,0 +1,762 @@
+{
+  "snapshots": {
+    "per_snapshot": [
+      {
+        "timestep_index": 0,
+        "time_seconds": 0.0010000000474974513,
+        "node_count": 8120601,
+        "minimum_pressure": 0,
+        "maximum_pressure": 0.00045401731040328741,
+        "maximum_absolute_pressure": 0.00045401731040328741,
+        "mean_pressure": 5.5909323756121883e-11,
+        "pressure_variance": 2.5383797672368625e-14
+      },
+      {
+        "timestep_index": 20,
+        "time_seconds": 0.021000000997446477,
+        "node_count": 8120601,
+        "minimum_pressure": -2.9919212465756573e-05,
+        "maximum_pressure": 0.029850784689188004,
+        "maximum_absolute_pressure": 0.029850784689188004,
+        "mean_pressure": 5.5994915217870329e-08,
+        "pressure_variance": 3.7484285427787e-10
+      },
+      {
+        "timestep_index": 40,
+        "time_seconds": 0.041000001947395504,
+        "node_count": 8120601,
+        "minimum_pressure": -2.160763688152656e-05,
+        "maximum_pressure": 0.1271025538444519,
+        "maximum_absolute_pressure": 0.1271025538444519,
+        "mean_pressure": 4.5644353134323106e-07,
+        "pressure_variance": 8.1334380741560171e-09
+      },
+      {
+        "timestep_index": 60,
+        "time_seconds": 0.06100000289734453,
+        "node_count": 8120601,
+        "minimum_pressure": -1.4988157090556342e-05,
+        "maximum_pressure": 0.4293275773525238,
+        "maximum_absolute_pressure": 0.4293275773525238,
+        "mean_pressure": 2.2101909699490036e-06,
+        "pressure_variance": 1.1042511710322913e-07
+      },
+      {
+        "timestep_index": 80,
+        "time_seconds": 0.081000003847293556,
+        "node_count": 8120601,
+        "minimum_pressure": -1.2584219803102314e-05,
+        "maximum_pressure": 1.1322592496871948,
+        "maximum_absolute_pressure": 1.1322592496871948,
+        "mean_pressure": 8.1697676812926152e-06,
+        "pressure_variance": 9.4653129398866043e-07
+      },
+      {
+        "timestep_index": 100,
+        "time_seconds": 0.10100000479724258,
+        "node_count": 8120601,
+        "minimum_pressure": -1.0264159755024593e-05,
+        "maximum_pressure": 2.2547516822814941,
+        "maximum_absolute_pressure": 2.2547516822814941,
+        "mean_pressure": 2.4296380079891668e-05,
+        "pressure_variance": 5.0102603974437347e-06
+      },
+      {
+        "timestep_index": 120,
+        "time_seconds": 0.12100000574719161,
+        "node_count": 8120601,
+        "minimum_pressure": -8.7067437561927363e-06,
+        "maximum_pressure": 3.1816139221191406,
+        "maximum_absolute_pressure": 3.1816139221191406,
+        "mean_pressure": 5.8920429901339162e-05,
+        "pressure_variance": 1.5835368866043111e-05
+      },
+      {
+        "timestep_index": 140,
+        "time_seconds": 0.14100000669714063,
+        "node_count": 8120601,
+        "minimum_pressure": -7.649040526302997e-06,
+        "maximum_pressure": 2.5801162719726562,
+        "maximum_absolute_pressure": 2.5801162719726562,
+        "mean_pressure": 0.00011695828660142391,
+        "pressure_variance": 2.8653699996796836e-05
+      },
+      {
+        "timestep_index": 160,
+        "time_seconds": 0.16100000764708966,
+        "node_count": 8120601,
+        "minimum_pressure": -0.46893170475959778,
+        "maximum_pressure": 0.3994278609752655,
+        "maximum_absolute_pressure": 0.46893170475959778,
+        "mean_pressure": 0.00019025554114434097,
+        "pressure_variance": 3.1668458272177919e-05
+      },
+      {
+        "timestep_index": 180,
+        "time_seconds": 0.18100000859703869,
+        "node_count": 8120601,
+        "minimum_pressure": -4.766416072845459,
+        "maximum_pressure": 0.21905286610126495,
+        "maximum_absolute_pressure": 4.766416072845459,
+        "mean_pressure": 0.00025371607681865866,
+        "pressure_variance": 4.3735874130735041e-05
+      },
+      {
+        "timestep_index": 200,
+        "time_seconds": 0.20100000954698771,
+        "node_count": 8120601,
+        "minimum_pressure": -7.206779956817627,
+        "maximum_pressure": 0.15613977611064911,
+        "maximum_absolute_pressure": 7.206779956817627,
+        "mean_pressure": 0.00027740376192276426,
+        "pressure_variance": 9.8847201516475216e-05
+      },
+      {
+        "timestep_index": 220,
+        "time_seconds": 0.22100001049693674,
+        "node_count": 8120601,
+        "minimum_pressure": -5.7195310592651367,
+        "maximum_pressure": 0.12215182185173035,
+        "maximum_absolute_pressure": 5.7195310592651367,
+        "mean_pressure": 0.00024866961480544801,
+        "pressure_variance": 0.0001617377826100095
+      },
+      {
+        "timestep_index": 240,
+        "time_seconds": 0.24100001144688576,
+        "node_count": 8120601,
+        "minimum_pressure": -1.5861297845840454,
+        "maximum_pressure": 0.10054634511470795,
+        "maximum_absolute_pressure": 1.5861297845840454,
+        "mean_pressure": 0.00018272878541308104,
+        "pressure_variance": 0.00018222964279311554
+      },
+      {
+        "timestep_index": 260,
+        "time_seconds": 0.26100001239683479,
+        "node_count": 8120601,
+        "minimum_pressure": -0.47955766320228577,
+        "maximum_pressure": 2.0151641368865967,
+        "maximum_absolute_pressure": 2.0151641368865967,
+        "mean_pressure": 0.00011001214733792741,
+        "pressure_variance": 0.0001839288011774955
+      },
+      {
+        "timestep_index": 280,
+        "time_seconds": 0.28100001334678382,
+        "node_count": 8120601,
+        "minimum_pressure": -0.34225529432296753,
+        "maximum_pressure": 3.2318887710571289,
+        "maximum_absolute_pressure": 3.2318887710571289,
+        "mean_pressure": 5.4175887067323556e-05,
+        "pressure_variance": 0.00019517023978549039
+      },
+      {
+        "timestep_index": 300,
+        "time_seconds": 0.30100001429673284,
+        "node_count": 8120601,
+        "minimum_pressure": -0.26854071021080017,
+        "maximum_pressure": 2.5626077651977539,
+        "maximum_absolute_pressure": 2.5626077651977539,
+        "mean_pressure": 2.1692927353822258e-05,
+        "pressure_variance": 0.0002074174600731113
+      },
+      {
+        "timestep_index": 320,
+        "time_seconds": 0.32100001524668187,
+        "node_count": 8120601,
+        "minimum_pressure": -0.22168765962123871,
+        "maximum_pressure": 1.3963874578475952,
+        "maximum_absolute_pressure": 1.3963874578475952,
+        "mean_pressure": 6.8865879216742136e-06,
+        "pressure_variance": 0.00021281126511187481
+      },
+      {
+        "timestep_index": 340,
+        "time_seconds": 0.3410000161966309,
+        "node_count": 8120601,
+        "minimum_pressure": -0.1889917403459549,
+        "maximum_pressure": 0.56804347038269043,
+        "maximum_absolute_pressure": 0.56804347038269043,
+        "mean_pressure": 1.5006007077249179e-06,
+        "pressure_variance": 0.00021407356052548313
+      },
+      {
+        "timestep_index": 360,
+        "time_seconds": 0.36100001714657992,
+        "node_count": 8120601,
+        "minimum_pressure": -0.16482429206371307,
+        "maximum_pressure": 0.17858657240867615,
+        "maximum_absolute_pressure": 0.17858657240867615,
+        "mean_pressure": -9.0946591941711391e-08,
+        "pressure_variance": 0.00021424654436753637
+      },
+      {
+        "timestep_index": 380,
+        "time_seconds": 0.38100001809652895,
+        "node_count": 8120601,
+        "minimum_pressure": -0.14619867503643036,
+        "maximum_pressure": 0.11772746592760086,
+        "maximum_absolute_pressure": 0.14619867503643036,
+        "mean_pressure": -4.9039872924534272e-07,
+        "pressure_variance": 0.0002142611357783528
+      },
+      {
+        "timestep_index": 400,
+        "time_seconds": 0.40100001904647797,
+        "node_count": 8120601,
+        "minimum_pressure": -0.13138143718242645,
+        "maximum_pressure": 0.097390741109848022,
+        "maximum_absolute_pressure": 0.13138143718242645,
+        "mean_pressure": -5.9218890165395104e-07,
+        "pressure_variance": 0.00021426198788334494
+      },
+      {
+        "timestep_index": 420,
+        "time_seconds": 0.421000019996427,
+        "node_count": 8120601,
+        "minimum_pressure": -0.11932570487260818,
+        "maximum_pressure": 0.083186723291873932,
+        "maximum_absolute_pressure": 0.11932570487260818,
+        "mean_pressure": -6.34337617102776e-07,
+        "pressure_variance": 0.00021426199107000803
+      },
+      {
+        "timestep_index": 440,
+        "time_seconds": 0.44100002094637603,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10929185897111893,
+        "maximum_pressure": 0.07265394926071167,
+        "maximum_absolute_pressure": 0.10929185897111893,
+        "mean_pressure": -6.6696141184231521e-07,
+        "pressure_variance": 0.00021426198567670019
+      },
+      {
+        "timestep_index": 460,
+        "time_seconds": 0.46100002189632505,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10082866251468658,
+        "maximum_pressure": 0.064519822597503662,
+        "maximum_absolute_pressure": 0.10082866251468658,
+        "mean_pressure": -6.9882559135306542e-07,
+        "pressure_variance": 0.00021426199780350168
+      },
+      {
+        "timestep_index": 480,
+        "time_seconds": 0.48100002284627408,
+        "node_count": 8120601,
+        "minimum_pressure": -0.093588955700397491,
+        "maximum_pressure": 0.0580412857234478,
+        "maximum_absolute_pressure": 0.093588955700397491,
+        "mean_pressure": -7.3139946986762387e-07,
+        "pressure_variance": 0.0002142619947731057
+      },
+      {
+        "timestep_index": 500,
+        "time_seconds": 0.5010000237962231,
+        "node_count": 8120601,
+        "minimum_pressure": -0.087321475148200989,
+        "maximum_pressure": 0.052761174738407135,
+        "maximum_absolute_pressure": 0.087321475148200989,
+        "mean_pressure": -7.6380745925293786e-07,
+        "pressure_variance": 0.00021426199269750025
+      },
+      {
+        "timestep_index": 520,
+        "time_seconds": 0.52100002474617213,
+        "node_count": 8120601,
+        "minimum_pressure": -0.081847049295902252,
+        "maximum_pressure": 0.048366375267505646,
+        "maximum_absolute_pressure": 0.081847049295902252,
+        "mean_pressure": -7.9521842304720191e-07,
+        "pressure_variance": 0.00021426199224178306
+      },
+      {
+        "timestep_index": 540,
+        "time_seconds": 0.54100002569612116,
+        "node_count": 8120601,
+        "minimum_pressure": -0.077016279101371765,
+        "maximum_pressure": 0.04464377835392952,
+        "maximum_absolute_pressure": 0.077016279101371765,
+        "mean_pressure": -8.2631278682003402e-07,
+        "pressure_variance": 0.00021426199217649592
+      },
+      {
+        "timestep_index": 560,
+        "time_seconds": 0.56100002664607018,
+        "node_count": 8120601,
+        "minimum_pressure": -0.072729304432868958,
+        "maximum_pressure": 0.041463527828454971,
+        "maximum_absolute_pressure": 0.072729304432868958,
+        "mean_pressure": -8.5772967258092963e-07,
+        "pressure_variance": 0.00021426199308864372
+      },
+      {
+        "timestep_index": 580,
+        "time_seconds": 0.58100002759601921,
+        "node_count": 8120601,
+        "minimum_pressure": -0.068888790905475616,
+        "maximum_pressure": 0.038700878620147705,
+        "maximum_absolute_pressure": 0.068888790905475616,
+        "mean_pressure": -8.8964759214373977e-07,
+        "pressure_variance": 0.00021426199142897704
+      },
+      {
+        "timestep_index": 600,
+        "time_seconds": 0.60100002854596823,
+        "node_count": 8120601,
+        "minimum_pressure": -0.06544167548418045,
+        "maximum_pressure": 0.036290016025304794,
+        "maximum_absolute_pressure": 0.06544167548418045,
+        "mean_pressure": -9.221635353714537e-07,
+        "pressure_variance": 0.00021426199256956361
+      },
+      {
+        "timestep_index": 620,
+        "time_seconds": 0.62100002949591726,
+        "node_count": 8120601,
+        "minimum_pressure": -0.062320314347743988,
+        "maximum_pressure": 0.034159049391746521,
+        "maximum_absolute_pressure": 0.062320314347743988,
+        "mean_pressure": -9.543378362235349e-07,
+        "pressure_variance": 0.00021426199490444465
+      },
+      {
+        "timestep_index": 640,
+        "time_seconds": 0.64100003044586629,
+        "node_count": 8120601,
+        "minimum_pressure": -0.05948103591799736,
+        "maximum_pressure": 0.032270438969135284,
+        "maximum_absolute_pressure": 0.05948103591799736,
+        "mean_pressure": -9.8602752199812854e-07,
+        "pressure_variance": 0.00021426199613049519
+      },
+      {
+        "timestep_index": 660,
+        "time_seconds": 0.66100003139581531,
+        "node_count": 8120601,
+        "minimum_pressure": -0.056893393397331238,
+        "maximum_pressure": 0.030574411153793335,
+        "maximum_absolute_pressure": 0.056893393397331238,
+        "mean_pressure": -1.0141098107249645e-06,
+        "pressure_variance": 0.00021426199731860903
+      },
+      {
+        "timestep_index": 680,
+        "time_seconds": 0.68100003234576434,
+        "node_count": 8120601,
+        "minimum_pressure": -0.054519485682249069,
+        "maximum_pressure": 0.029056275263428688,
+        "maximum_absolute_pressure": 0.054519485682249069,
+        "mean_pressure": -9.604750856627839e-07,
+        "pressure_variance": 0.00021426205731577011
+      },
+      {
+        "timestep_index": 700,
+        "time_seconds": 0.70100003329571337,
+        "node_count": 8120601,
+        "minimum_pressure": -0.05234026163816452,
+        "maximum_pressure": 0.027673190459609032,
+        "maximum_absolute_pressure": 0.05234026163816452,
+        "mean_pressure": -5.3345144278585736e-07,
+        "pressure_variance": 0.00021426417680397994
+      },
+      {
+        "timestep_index": 720,
+        "time_seconds": 0.72100003424566239,
+        "node_count": 8120601,
+        "minimum_pressure": -0.050325158983469009,
+        "maximum_pressure": 0.026422897353768349,
+        "maximum_absolute_pressure": 0.050325158983469009,
+        "mean_pressure": 1.1461578674388267e-06,
+        "pressure_variance": 0.0002142962725861965
+      },
+      {
+        "timestep_index": 740,
+        "time_seconds": 0.74100003519561142,
+        "node_count": 8120601,
+        "minimum_pressure": -0.048460230231285095,
+        "maximum_pressure": 0.025275310501456261,
+        "maximum_absolute_pressure": 0.048460230231285095,
+        "mean_pressure": 6.171780443835273e-06,
+        "pressure_variance": 0.00021455518074522321
+      },
+      {
+        "timestep_index": 760,
+        "time_seconds": 0.76100003614556044,
+        "node_count": 8120601,
+        "minimum_pressure": -0.046728901565074921,
+        "maximum_pressure": 0.027145065367221832,
+        "maximum_absolute_pressure": 0.046728901565074921,
+        "mean_pressure": 1.7693649992743804e-05,
+        "pressure_variance": 0.00021570264265989184
+      },
+      {
+        "timestep_index": 780,
+        "time_seconds": 0.78100003709550947,
+        "node_count": 8120601,
+        "minimum_pressure": -0.045116964727640152,
+        "maximum_pressure": 0.035370942205190659,
+        "maximum_absolute_pressure": 0.045116964727640152,
+        "mean_pressure": 3.7358913514544822e-05,
+        "pressure_variance": 0.00021812976118848086
+      },
+      {
+        "timestep_index": 800,
+        "time_seconds": 0.8010000380454585,
+        "node_count": 8120601,
+        "minimum_pressure": -0.043613038957118988,
+        "maximum_pressure": 0.034440275281667709,
+        "maximum_absolute_pressure": 0.043613038957118988,
+        "mean_pressure": 6.01300392468417e-05,
+        "pressure_variance": 0.00021842381840461169
+      },
+      {
+        "timestep_index": 820,
+        "time_seconds": 0.82100003899540752,
+        "node_count": 8120601,
+        "minimum_pressure": -0.04220585897564888,
+        "maximum_pressure": 0.033462662249803543,
+        "maximum_absolute_pressure": 0.04220585897564888,
+        "mean_pressure": 7.174063256889699e-05,
+        "pressure_variance": 0.00021092263628317851
+      },
+      {
+        "timestep_index": 840,
+        "time_seconds": 0.84100003994535655,
+        "node_count": 8120601,
+        "minimum_pressure": -0.059660259634256363,
+        "maximum_pressure": 0.032537616789340973,
+        "maximum_absolute_pressure": 0.059660259634256363,
+        "mean_pressure": 5.6558552486973898e-05,
+        "pressure_variance": 0.00020374573065817738
+      },
+      {
+        "timestep_index": 860,
+        "time_seconds": 0.86100004089530557,
+        "node_count": 8120601,
+        "minimum_pressure": -0.07926313579082489,
+        "maximum_pressure": 0.035787712782621384,
+        "maximum_absolute_pressure": 0.07926313579082489,
+        "mean_pressure": 1.3462650914708248e-05,
+        "pressure_variance": 0.00021464205297450022
+      },
+      {
+        "timestep_index": 880,
+        "time_seconds": 0.8810000418452546,
+        "node_count": 8120601,
+        "minimum_pressure": -0.07693684846162796,
+        "maximum_pressure": 0.034787200391292572,
+        "maximum_absolute_pressure": 0.07693684846162796,
+        "mean_pressure": -3.7533479327010044e-05,
+        "pressure_variance": 0.00023340859181454968
+      },
+      {
+        "timestep_index": 900,
+        "time_seconds": 0.90100004279520363,
+        "node_count": 8120601,
+        "minimum_pressure": -0.074743427336215973,
+        "maximum_pressure": 0.033740337938070297,
+        "maximum_absolute_pressure": 0.074743427336215973,
+        "mean_pressure": -6.9808276432337693e-05,
+        "pressure_variance": 0.00023497999627114088
+      },
+      {
+        "timestep_index": 920,
+        "time_seconds": 0.92100004374515265,
+        "node_count": 8120601,
+        "minimum_pressure": -0.07266794890165329,
+        "maximum_pressure": 0.032770704478025436,
+        "maximum_absolute_pressure": 0.07266794890165329,
+        "mean_pressure": -7.1963507361770058e-05,
+        "pressure_variance": 0.00022508518145928006
+      },
+      {
+        "timestep_index": 940,
+        "time_seconds": 0.94100004469510168,
+        "node_count": 8120601,
+        "minimum_pressure": -0.070703469216823578,
+        "maximum_pressure": 0.035268262028694153,
+        "maximum_absolute_pressure": 0.070703469216823578,
+        "mean_pressure": -5.329589378216116e-05,
+        "pressure_variance": 0.0002210656725148173
+      },
+      {
+        "timestep_index": 960,
+        "time_seconds": 0.9610000456450507,
+        "node_count": 8120601,
+        "minimum_pressure": -0.068840906023979187,
+        "maximum_pressure": 0.034233387559652328,
+        "maximum_absolute_pressure": 0.068840906023979187,
+        "mean_pressure": -3.0626205784450787e-05,
+        "pressure_variance": 0.0002228375566848433
+      },
+      {
+        "timestep_index": 980,
+        "time_seconds": 0.98100004659499973,
+        "node_count": 8120601,
+        "minimum_pressure": -0.06708032637834549,
+        "maximum_pressure": 0.03325527161359787,
+        "maximum_absolute_pressure": 0.06708032637834549,
+        "mean_pressure": -1.4404620184618694e-05,
+        "pressure_variance": 0.00022451289617461947
+      },
+      {
+        "timestep_index": 1000,
+        "time_seconds": 1.0010000475449488,
+        "node_count": 8120601,
+        "minimum_pressure": -0.065407291054725647,
+        "maximum_pressure": 0.032321956008672714,
+        "maximum_absolute_pressure": 0.065407291054725647,
+        "mean_pressure": -6.0229209298865728e-06,
+        "pressure_variance": 0.00022494958350592463
+      },
+      {
+        "timestep_index": 1020,
+        "time_seconds": 1.0210000484948978,
+        "node_count": 8120601,
+        "minimum_pressure": -0.063813634216785431,
+        "maximum_pressure": 0.031442109495401382,
+        "maximum_absolute_pressure": 0.063813634216785431,
+        "mean_pressure": -2.5671411776576153e-06,
+        "pressure_variance": 0.00022528871465658069
+      },
+      {
+        "timestep_index": 1040,
+        "time_seconds": 1.0410000494448468,
+        "node_count": 8120601,
+        "minimum_pressure": -0.062295489013195038,
+        "maximum_pressure": 0.043955154716968536,
+        "maximum_absolute_pressure": 0.062295489013195038,
+        "mean_pressure": -1.169706453036743e-06,
+        "pressure_variance": 0.0002268836311368642
+      },
+      {
+        "timestep_index": 1060,
+        "time_seconds": 1.0610000503947958,
+        "node_count": 8120601,
+        "minimum_pressure": -0.060844354331493378,
+        "maximum_pressure": 0.049868877977132797,
+        "maximum_absolute_pressure": 0.060844354331493378,
+        "mean_pressure": -4.264829292900006e-07,
+        "pressure_variance": 0.00022944094105671305
+      },
+      {
+        "timestep_index": 1080,
+        "time_seconds": 1.0810000513447449,
+        "node_count": 8120601,
+        "minimum_pressure": -0.059459298849105835,
+        "maximum_pressure": 0.048831958323717117,
+        "maximum_absolute_pressure": 0.059459298849105835,
+        "mean_pressure": -1.5430709172342484e-07,
+        "pressure_variance": 0.00022638524906146636
+      },
+      {
+        "timestep_index": 1100,
+        "time_seconds": 1.1010000522946939,
+        "node_count": 8120601,
+        "minimum_pressure": -0.058140609413385391,
+        "maximum_pressure": 0.047837261110544205,
+        "maximum_absolute_pressure": 0.058140609413385391,
+        "mean_pressure": -6.8153738874310788e-07,
+        "pressure_variance": 0.00021210116827281834
+      },
+      {
+        "timestep_index": 1120,
+        "time_seconds": 1.1210000532446429,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10001622885465622,
+        "maximum_pressure": 0.04688083752989769,
+        "maximum_absolute_pressure": 0.10001622885465622,
+        "mean_pressure": -2.0503784983100776e-06,
+        "pressure_variance": 0.00020432764755635359
+      },
+      {
+        "timestep_index": 1140,
+        "time_seconds": 1.1410000541945919,
+        "node_count": 8120601,
+        "minimum_pressure": -0.11132660508155823,
+        "maximum_pressure": 0.049944385886192322,
+        "maximum_absolute_pressure": 0.11132660508155823,
+        "mean_pressure": -3.5929081925109057e-06,
+        "pressure_variance": 0.0002229369973949189
+      },
+      {
+        "timestep_index": 1160,
+        "time_seconds": 1.161000055144541,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10901334136724472,
+        "maximum_pressure": 0.048963200300931931,
+        "maximum_absolute_pressure": 0.10901334136724472,
+        "mean_pressure": -4.3542454689458884e-06,
+        "pressure_variance": 0.00024275819359058679
+      },
+      {
+        "timestep_index": 1180,
+        "time_seconds": 1.18100005609449,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10679330676794052,
+        "maximum_pressure": 0.047948326915502548,
+        "maximum_absolute_pressure": 0.10679330676794052,
+        "mean_pressure": -3.9631693939173797e-06,
+        "pressure_variance": 0.00023605972898182713
+      },
+      {
+        "timestep_index": 1200,
+        "time_seconds": 1.201000057044439,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10465846955776215,
+        "maximum_pressure": 0.046928748488426208,
+        "maximum_absolute_pressure": 0.10465846955776215,
+        "mean_pressure": -2.9126130379403133e-06,
+        "pressure_variance": 0.00022107115956617281
+      },
+      {
+        "timestep_index": 1220,
+        "time_seconds": 1.221000057994388,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10260412096977234,
+        "maximum_pressure": 0.049490734934806824,
+        "maximum_absolute_pressure": 0.10260412096977234,
+        "mean_pressure": -1.9718051490210736e-06,
+        "pressure_variance": 0.00021750692790897897
+      },
+      {
+        "timestep_index": 1240,
+        "time_seconds": 1.2410000589443371,
+        "node_count": 8120601,
+        "minimum_pressure": -0.10062465071678162,
+        "maximum_pressure": 0.058051556348800659,
+        "maximum_absolute_pressure": 0.10062465071678162,
+        "mean_pressure": -1.5256236802811035e-06,
+        "pressure_variance": 0.00022070870072935238
+      },
+      {
+        "timestep_index": 1260,
+        "time_seconds": 1.2610000598942861,
+        "node_count": 8120601,
+        "minimum_pressure": -0.098728135228157043,
+        "maximum_pressure": 0.080950021743774414,
+        "maximum_absolute_pressure": 0.098728135228157043,
+        "mean_pressure": -1.4940191967746929e-06,
+        "pressure_variance": 0.00022391359846346757
+      },
+      {
+        "timestep_index": 1280,
+        "time_seconds": 1.2810000608442351,
+        "node_count": 8120601,
+        "minimum_pressure": -0.096469685435295105,
+        "maximum_pressure": 0.080856390297412872,
+        "maximum_absolute_pressure": 0.096469685435295105,
+        "mean_pressure": -1.6394317906891043e-06,
+        "pressure_variance": 0.00022516285773502948
+      },
+      {
+        "timestep_index": 1300,
+        "time_seconds": 1.3010000617941841,
+        "node_count": 8120601,
+        "minimum_pressure": -0.089712150394916534,
+        "maximum_pressure": 0.069177284836769104,
+        "maximum_absolute_pressure": 0.089712150394916534,
+        "mean_pressure": -1.8027648255675338e-06,
+        "pressure_variance": 0.00022077292720480834
+      },
+      {
+        "timestep_index": 1320,
+        "time_seconds": 1.3210000627441332,
+        "node_count": 8120601,
+        "minimum_pressure": -0.12352938205003738,
+        "maximum_pressure": 0.050483349710702896,
+        "maximum_absolute_pressure": 0.12352938205003738,
+        "mean_pressure": -1.9331451798609436e-06,
+        "pressure_variance": 0.00021237161562650294
+      },
+      {
+        "timestep_index": 1340,
+        "time_seconds": 1.3410000636940822,
+        "node_count": 8120601,
+        "minimum_pressure": -0.18268819153308868,
+        "maximum_pressure": 0.078193038702011108,
+        "maximum_absolute_pressure": 0.18268819153308868,
+        "mean_pressure": -2.0281309689562958e-06,
+        "pressure_variance": 0.00021398563928401416
+      },
+      {
+        "timestep_index": 1360,
+        "time_seconds": 1.3610000646440312,
+        "node_count": 8120601,
+        "minimum_pressure": -0.17995123565196991,
+        "maximum_pressure": 0.080187983810901642,
+        "maximum_absolute_pressure": 0.17995123565196991,
+        "mean_pressure": -2.093155593303975e-06,
+        "pressure_variance": 0.00022735134658570107
+      },
+      {
+        "timestep_index": 1380,
+        "time_seconds": 1.3810000655939803,
+        "node_count": 8120601,
+        "minimum_pressure": -0.15154954791069031,
+        "maximum_pressure": 0.075172774493694305,
+        "maximum_absolute_pressure": 0.15154954791069031,
+        "mean_pressure": -2.1363112714090836e-06,
+        "pressure_variance": 0.00023241978610669058
+      },
+      {
+        "timestep_index": 1400,
+        "time_seconds": 1.4010000665439293,
+        "node_count": 8120601,
+        "minimum_pressure": -0.087226197123527527,
+        "maximum_pressure": 0.054189048707485199,
+        "maximum_absolute_pressure": 0.087226197123527527,
+        "mean_pressure": -2.1696946172540404e-06,
+        "pressure_variance": 0.0002247179138189755
+      },
+      {
+        "timestep_index": 1420,
+        "time_seconds": 1.4210000674938783,
+        "node_count": 8120601,
+        "minimum_pressure": -0.085791818797588348,
+        "maximum_pressure": 0.081583574414253235,
+        "maximum_absolute_pressure": 0.085791818797588348,
+        "mean_pressure": -2.203448840627444e-06,
+        "pressure_variance": 0.00021896948145749167
+      },
+      {
+        "timestep_index": 1440,
+        "time_seconds": 1.4410000684438273,
+        "node_count": 8120601,
+        "minimum_pressure": -0.084412962198257446,
+        "maximum_pressure": 0.079364612698554993,
+        "maximum_absolute_pressure": 0.084412962198257446,
+        "mean_pressure": -2.240754161136755e-06,
+        "pressure_variance": 0.00022000163660357779
+      },
+      {
+        "timestep_index": 1460,
+        "time_seconds": 1.4610000693937764,
+        "node_count": 8120601,
+        "minimum_pressure": -0.083060435950756073,
+        "maximum_pressure": 0.06703215092420578,
+        "maximum_absolute_pressure": 0.083060435950756073,
+        "mean_pressure": -2.2806826349629612e-06,
+        "pressure_variance": 0.00022221866770548605
+      },
+      {
+        "timestep_index": 1480,
+        "time_seconds": 1.4810000703437254,
+        "node_count": 8120601,
+        "minimum_pressure": -0.081769086420536041,
+        "maximum_pressure": 0.051680594682693481,
+        "maximum_absolute_pressure": 0.081769086420536041,
+        "mean_pressure": -2.3199705231413619e-06,
+        "pressure_variance": 0.00022023665765003814
+      }
+    ],
+    "global_extrema": {
+      "minimum_pressure": -7.206779956817627,
+      "maximum_pressure": 3.2318887710571289,
+      "maximum_absolute_pressure": 7.206779956817627
+    }
+  },
+  "sismograms": null
+}

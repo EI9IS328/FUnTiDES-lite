@@ -1,0 +1,43 @@
+{
+  "snapshots": null,
+  "sismograms": {
+    "per_receiver": [
+      {
+        "receiver_index": 0,
+        "sample_count": 1499,
+        "minimum_pressure": -0.17956914007663727,
+        "maximum_pressure": 0.08021050691604614,
+        "maximum_absolute_pressure": 0.17956914007663727,
+        "mean_pressure": -0.00020162438529705367,
+        "pressure_variance": 0.0012851441490649837
+      },
+      {
+        "receiver_index": 1,
+        "sample_count": 1499,
+        "minimum_pressure": -0.061741020530462265,
+        "maximum_pressure": 0.027561895549297333,
+        "maximum_absolute_pressure": 0.061741020530462265,
+        "mean_pressure": 2.066416214101345e-05,
+        "pressure_variance": 0.00024048909182280588
+      },
+      {
+        "receiver_index": 2,
+        "sample_count": 1499,
+        "minimum_pressure": -0.032543256878852844,
+        "maximum_pressure": 0.023950958624482155,
+        "maximum_absolute_pressure": 0.032543256878852844,
+        "mean_pressure": 0.0008666940233937215,
+        "pressure_variance": 9.15898876248436e-05
+      },
+      {
+        "receiver_index": 3,
+        "sample_count": 1499,
+        "minimum_pressure": -0.038459330797195435,
+        "maximum_pressure": 0.0313568115234375,
+        "maximum_absolute_pressure": 0.038459330797195435,
+        "mean_pressure": 4.850714550215179e-05,
+        "pressure_variance": 0.00011713614111523534
+      }
+    ]
+  }
+}

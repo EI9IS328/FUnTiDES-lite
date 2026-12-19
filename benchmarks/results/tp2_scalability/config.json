@@ -1,0 +1,199 @@
+{
+  "executable": "/autofs/unityaccount/cremi/ybamouss/tmp/FUnTiDES-lite/build/bin/semproxy",
+  "receivers": "/autofs/unityaccount/cremi/ybamouss/tmp/FUnTiDES-lite/receivers.txt",
+  "repetitions": 5,
+  "parameters": {
+    "order": 2,
+    "lx": 2000,
+    "ly": 2000,
+    "lz": 2000,
+    "dt": 0.001,
+    "timemax": 1.5,
+    "snap-time-interval": 20
+  },
+  "sizes": {
+    "S": 20,
+    "M": 60,
+    "L": 120
+  },
+  "additional_sizes": [
+    30,
+    40,
+    80,
+    100
+  ],
+  "storage": {
+    "directory": "/net/travail",
+    "budget_gb": 70
+  },
+  "scalability_trials": [
+    {
+      "case": "S",
+      "elements": 20,
+      "nodes": 68921,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.005,
+      "cfl_limit_seconds": 0.009633911368015413,
+      "sample_count": 300,
+      "snapshot_interval": 20,
+      "snapshot_count": 15,
+      "predicted_bytes": 4962312
+    },
+    {
+      "case": "S",
+      "elements": 20,
+      "nodes": 68921,
+      "policy": "fixed_time",
+      "dt_seconds": 0.005,
+      "cfl_limit_seconds": 0.009633911368015413,
+      "sample_count": 300,
+      "snapshot_interval": 4,
+      "snapshot_count": 75,
+      "predicted_bytes": 21503352
+    },
+    {
+      "case": "N30",
+      "elements": 30,
+      "nodes": 226981,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.0033333333333333335,
+      "cfl_limit_seconds": 0.0064226075786769435,
+      "sample_count": 450,
+      "snapshot_interval": 20,
+      "snapshot_count": 23,
+      "predicted_bytes": 23606024
+    },
+    {
+      "case": "N30",
+      "elements": 30,
+      "nodes": 226981,
+      "policy": "fixed_time",
+      "dt_seconds": 0.0033333333333333335,
+      "cfl_limit_seconds": 0.0064226075786769435,
+      "sample_count": 450,
+      "snapshot_interval": 6,
+      "snapshot_count": 75,
+      "predicted_bytes": 70818072
+    },
+    {
+      "case": "N40",
+      "elements": 40,
+      "nodes": 531441,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.0025,
+      "cfl_limit_seconds": 0.004816955684007707,
+      "sample_count": 600,
+      "snapshot_interval": 20,
+      "snapshot_count": 30,
+      "predicted_bytes": 70150212
+    },
+    {
+      "case": "N40",
+      "elements": 40,
+      "nodes": 531441,
+      "policy": "fixed_time",
+      "dt_seconds": 0.0025,
+      "cfl_limit_seconds": 0.004816955684007707,
+      "sample_count": 600,
+      "snapshot_interval": 8,
+      "snapshot_count": 75,
+      "predicted_bytes": 165809592
+    },
+    {
+      "case": "M",
+      "elements": 60,
+      "nodes": 1771561,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.0016666666666666668,
+      "cfl_limit_seconds": 0.0032113037893384717,
+      "sample_count": 900,
+      "snapshot_interval": 20,
+      "snapshot_count": 45,
+      "predicted_bytes": 340139712
+    },
+    {
+      "case": "M",
+      "elements": 60,
+      "nodes": 1771561,
+      "policy": "fixed_time",
+      "dt_seconds": 0.0016666666666666668,
+      "cfl_limit_seconds": 0.0032113037893384717,
+      "sample_count": 900,
+      "snapshot_interval": 12,
+      "snapshot_count": 75,
+      "predicted_bytes": 552727032
+    },
+    {
+      "case": "N80",
+      "elements": 80,
+      "nodes": 4173281,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.00125,
+      "cfl_limit_seconds": 0.0024084778420038534,
+      "sample_count": 1200,
+      "snapshot_interval": 20,
+      "snapshot_count": 60,
+      "predicted_bytes": 1051666812
+    },
+    {
+      "case": "N80",
+      "elements": 80,
+      "nodes": 4173281,
+      "policy": "fixed_time",
+      "dt_seconds": 0.00125,
+      "cfl_limit_seconds": 0.0024084778420038534,
+      "sample_count": 1200,
+      "snapshot_interval": 16,
+      "snapshot_count": 75,
+      "predicted_bytes": 1302063672
+    },
+    {
+      "case": "N100",
+      "elements": 100,
+      "nodes": 8120601,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.001,
+      "cfl_limit_seconds": 0.0019267822736030828,
+      "sample_count": 1499,
+      "snapshot_interval": 20,
+      "snapshot_count": 75,
+      "predicted_bytes": 2533627512
+    },
+    {
+      "case": "N100",
+      "elements": 100,
+      "nodes": 8120601,
+      "policy": "fixed_time",
+      "dt_seconds": 0.001,
+      "cfl_limit_seconds": 0.0019267822736030828,
+      "sample_count": 1499,
+      "snapshot_interval": 20,
+      "snapshot_count": 75,
+      "predicted_bytes": 2533627512
+    },
+    {
+      "case": "L",
+      "elements": 120,
+      "nodes": 13997521,
+      "policy": "fixed_steps",
+      "dt_seconds": 0.0008333333333333334,
+      "cfl_limit_seconds": 0.0016056518946692359,
+      "sample_count": 1800,
+      "snapshot_interval": 20,
+      "snapshot_count": 90,
+      "predicted_bytes": 5207077812
+    },
+    {
+      "case": "L",
+      "elements": 120,
+      "nodes": 13997521,
+      "policy": "fixed_time",
+      "dt_seconds": 0.0008333333333333334,
+      "cfl_limit_seconds": 0.0016056518946692359,
+      "sample_count": 1800,
+      "snapshot_interval": 24,
+      "snapshot_count": 75,
+      "predicted_bytes": 4367226552
+    }
+  ]
+}
